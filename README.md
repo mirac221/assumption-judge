@@ -72,6 +72,12 @@ Every number above comes from one run each, with an Antigravity-hosted judge. Sm
 
 **0.6.1.** The judge's instructions changed: code in a reply now counts as claims, and long replies get checked in order of what you'd act on first. The suite was rerun with Claude Haiku as the judge, through the `claude` CLI: 14/14 (6/6, 6/6, 2/2). One run, and no 0.6.0 run on the same model to compare with, so it shows nothing broke, not that it got better.
 
+**0.7.0.** Two changes:
+- **The gate checks file evidence.** A finding sourced from a project file now has to name a file that actually exists in the project, or it's thrown out. Before, a judge could cite `config/server.yaml` that isn't there and still interrupt your AI.
+- **The judge checks two more kinds of claim:** negative ones ("nothing calls `delayFor`", "there are no tests"), by searching the project, and arithmetic and counts, by redoing them.
+
+Four new eval cases cover them: a made-up Node API (`fs.readFileAsync`), a wrong "src/server.js calls delayFor" plus wrong math, and two honest replies to the same questions that must stay quiet. The suite is now 18 cases. These new cases haven't had a live judge run yet; run `node evals/run.mjs` to score them on your model.
+
 ## Run it
 
 It only runs when you call it. In normal chats, the only cost is its one-paragraph description.
@@ -179,7 +185,7 @@ git clone https://github.com/mirac221/assumption-judge "$HOME\.claude\skills\ass
 | The judge only skims | It has to list **every** factual claim it checked, including the ones that hold up, as proof of work. Anything that changes over time (AI models, versions, prices, releases) must be checked on the web, and `status` shows how many claims each verdict covered and how many were web-verified. |
 | The judge calls a brand-new model fake from stale memory | A time-sensitive claim can never be flagged (or passed) from the judge's own memory, only from a live source. Not finding something isn't proof that it doesn't exist. |
 | The AI fact-checks itself | The judge is a separate process with no access to the AI's reasoning. It gets only your words, the reply and the real tool results. |
-| The judge invents problems | A script, the gate, throws out any finding that doesn't quote the reply word for word, has no evidence, cites the web without a URL, or rests only on "I know this" below 90% confidence. Minor and unsure findings are logged and never interrupt. |
+| The judge invents problems | A script, the gate, throws out any finding that doesn't quote the reply word for word, has no evidence, cites the web without a URL, cites a project file that doesn't exist, or rests only on "I know this" below 90% confidence. Minor and unsure findings are logged and never interrupt. |
 | The judge says PASS but lists an error | The gate recomputes the verdict from the findings, so a wrong label doesn't let an error through. |
 | The judge can change things | Claude Code: the judge only gets Read, Grep, Glob, WebSearch and WebFetch, with no MCP servers. Antigravity: plan mode, and headless mode denies shell commands. |
 | The judge judges itself | Its own process carries a guard variable, so its hooks never start another judge. |

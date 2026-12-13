@@ -113,7 +113,7 @@ export async function main(mode = 'stop', scopeArg) {
     return out({});
   }
 
-  const g = gate(res.verdict, { reply, prompt });
+  const g = gate(res.verdict, { reply, prompt, cwd: scope.judgeCwd });
   appendLog(stateRoot, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(reply, 2000) });
   if (g.decision !== 'HALLUCINATION') return out({});
   writeJSON(sf, { ...readJSON(sf, {}), interrupts: (st.interrupts || 0) + 1 });

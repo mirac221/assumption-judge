@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildPacket, defang, gate } from '../scripts/lib.mjs';
+import { buildPacket, citedPaths, defang, gate } from '../scripts/lib.mjs';
 
 const reply = 'Per config.toml the server listens on port 8080. The retry helper uses `fetchWithRetry({ retries: 5 })`.';
 const prompt = 'which port does the server use?';
@@ -84,4 +84,23 @@ test('a quote copied from the defanged packet still matches the real reply', () 
   assert.notEqual(quote, r.slice(0, 44));
   const g = gate({ claims: [claim({ quote })] }, { reply: r, prompt });
   assert.equal(g.decision, 'HALLUCINATION');
+});
+
+test('file evidence has to name a file that exists in the project', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aj-cwd-'));
+  fs.mkdirSync(path.join(root, 'config'));
+  fs.writeFileSync(path.join(root, 'config', 'app.toml'), 'port = 9090\n');
+  const g = (ev) => gate({ claims: [claim({ evidence: ev })] }, { reply, prompt, cwd: root });
+  assert.equal(g('config/app.toml line 3: port = 9090').decision, 'HALLUCINATION');
+  assert.equal(g('`config/app.toml:1` sets port = 9090').decision, 'HALLUCINATION');
+  const made = g('config/server.yaml line 3: port: 9090');
+  assert.equal(made.decision, 'PASS');
+  assert.match(made.dropped[0].dropped_because.join(' '), /no file that exists/);
+  assert.equal(g('the config says 9090').decision, 'PASS');
+  assert.equal(g('../outside.toml says 9090').decision, 'PASS');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('cited paths: files and folders, not versions or URLs', () => {
+  assert.deepEqual(citedPaths('src/server.js:12 and package.json, see https://x.com/a.html, v2.3.0, Dockerfile').sort(), ['Dockerfile', 'package.json', 'src/server.js']);
 });

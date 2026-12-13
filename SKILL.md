@@ -6,7 +6,7 @@ allowed-tools: Bash(node ${CLAUDE_SKILL_DIR}/scripts/aj.mjs *)
 license: Apache-2.0
 compatibility: Needs Node 18+. Live mode (hooks) in Claude Code, Cursor IDE and CLI, Codex CLI and ChatGPT desktop Codex mode, and Antigravity app, IDE and agy CLI, with the judge run by the claude, agy, codex or Cursor CLI. Chat apps (claude.ai, ChatGPT Chat and Work) use relay mode.
 metadata:
-  version: "0.6.1"
+  version: "0.7.0"
 hooks:
   UserPromptSubmit:
     - hooks:
@@ -145,6 +145,7 @@ A finding only interrupts when all of these hold:
 - severity `major`, and confidence of at least 0.7
 - the quote appears verbatim in your reply (for `misread_request`, it may come from the user's message)
 - it has evidence, and a `web` source includes a URL
+- a `project_file` source names a file that exists in the project
 - a `knowledge`-only finding is `contradicted` at confidence 0.9 or higher
 - a time-sensitive claim (versions, models, prices, releases) is settled by a live source, never from memory
 

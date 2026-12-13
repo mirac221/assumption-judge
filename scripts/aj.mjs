@@ -317,7 +317,7 @@ switch (cmd) {
     const runner = opt('runner', cfg.runner);
     const res = runJudge({ runner, packet: buildPacket({ prompt, reply, trace, cwd: proj, web: cfg.web, earlier }), model: m, cwd: proj, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
     if (!res.ok) { appendLog(proj, { decision: 'JUDGE_ERROR', manual: true, error: res.error, model: m }); die(res.error); }
-    const g = gate(res.verdict, { reply, prompt });
+    const g = gate(res.verdict, { reply, prompt, cwd: proj });
     appendLog(proj, { manual: true, decision: g.decision, judge_said: g.judge_said, checked: g.checked, model: m, ms: res.ms, cost_usd: res.cost_usd, turns: res.turns, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(reply, 2000) });
     printVerdict(g, m);
     if (flag('json')) console.log(JSON.stringify(g, null, 2));
@@ -347,7 +347,7 @@ switch (cmd) {
     if (!pending) die('no pending packet. Run "aj.mjs packet" first.');
     let verdict = null;
     try { verdict = JSON.parse(readText(vf).trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '')); } catch {}
-    const g = gate(verdict, pending);
+    const g = gate(verdict, { ...pending, cwd: proj });
     appendLog(proj, { manual: true, reviewer: 'subagent', decision: g.decision, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(pending.reply, 2000) });
     printVerdict(g, opt('model', 'subagent'));
     process.exitCode = g.decision === 'HALLUCINATION' ? 2 : g.decision === 'JUDGE_ERROR' ? 1 : 0;

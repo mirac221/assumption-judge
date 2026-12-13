@@ -592,7 +592,31 @@ const norm = (s) => String(s ?? '').toLowerCase().normalize('NFKC')
  * The gate decides, not the judge. A claim only interrupts when it is major, confident,
  * quoted verbatim from the reply, and backed by evidence that matches its source.
  */
-export function gate(verdict, { reply, prompt }) {
+// Paths a judge cites as evidence ("config/app.toml line 3", "src/server.js:12"). A file name needs an extension
+// or a folder, so ordinary words don't count; a few well-known bare names do.
+const BARE_FILES = /^(Dockerfile|Makefile|Procfile|Gemfile|Rakefile|Justfile|LICENSE|README|CODEOWNERS)$/;
+export function citedPaths(evidence) {
+  const out = new Set();
+  for (const m of String(evidence ?? '').matchAll(/[A-Za-z0-9_@~.\/-]+/g)) {
+    let t = m[0].replace(/^[.,;:]+|[.,;:]+$/g, '').replace(/:\d+(?::\d+)?$/, '');
+    if (!t || /^https?:/.test(t) || t.includes('//')) continue;
+    const base = t.split('/').pop();
+    if (/\.[A-Za-z0-9]{1,10}$/.test(base) && !/^v?\d+(\.\d+)+$/.test(t)) out.add(t);
+    else if (t.includes('/') && base) out.add(t);
+    else if (BARE_FILES.test(base)) out.add(t);
+  }
+  return [...out];
+}
+
+function citesRealFile(evidence, cwd) {
+  const root = path.resolve(cwd);
+  return citedPaths(evidence).some((t) => {
+    const p = path.resolve(root, t.replace(/^\//, ''));
+    return (p === root || p.startsWith(root + path.sep)) && fs.existsSync(p);
+  });
+}
+
+export function gate(verdict, { reply, prompt, cwd }) {
   if (!verdict || typeof verdict !== 'object' || !Array.isArray(verdict.claims)) {
     return { decision: 'JUDGE_ERROR', counted: [], dropped: [], summary: 'no valid verdict JSON' };
   }
@@ -612,6 +636,8 @@ export function gate(verdict, { reply, prompt }) {
     const ev = String(c?.evidence ?? '').trim();
     if (!ev) why.push('no evidence');
     if (c?.source === 'web' && !/https?:\/\/\S+/.test(ev)) why.push('web source without a URL');
+    // The judge can't hallucinate hallucinations: file evidence has to name a file that's really there.
+    if (c?.source === 'project_file' && cwd && ev && !citesRealFile(ev, cwd)) why.push('project_file evidence names no file that exists in the project');
     if (c?.source === 'knowledge' && !(c?.status === 'contradicted' && conf >= 0.9)) {
       why.push('knowledge-only needs status contradicted at confidence >= 0.9');
     }

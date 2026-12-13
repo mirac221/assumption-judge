@@ -70,7 +70,7 @@ export async function main(mode, projArg) {
     return;
   }
 
-  const g = gate(res.verdict, { reply, prompt });
+  const g = gate(res.verdict, { reply, prompt, cwd: proj });
   appendLog(proj, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(reply, 2000) });
   if (g.decision !== 'HALLUCINATION') return;
 

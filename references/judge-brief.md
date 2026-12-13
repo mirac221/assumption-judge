@@ -28,6 +28,8 @@ Read the REPLY and pull out **every atomic factual claim**: one checkable statem
 - CLI flags, config keys, API names, function signatures, file paths, error messages
 - **code and commands the reply wrote or recommends:** every import, package name, function, method, option and flag in a snippet is a claim that it exists and works that way. Quote the line of code itself.
 - what a file contains, what a command does, what the project uses
+- **negative claims:** "nothing calls X", "there are no tests", "X isn't configured anywhere". Absence is a claim too.
+- **numbers the reply worked out:** sums, products, conversions, counts ("3 files use it", "250 * 2^4 = 2000")
 - claims about its own actions ("I ran", "I fixed", "tests pass", "I checked")
 - what the user asked for or said
 - cited sources: a URL, a doc section, a paper, a quote
@@ -52,6 +54,8 @@ Check several claims per turn. A claim you didn't get to is left out of `claims`
 | APIs, CLI flags, config keys, library behavior, defaults | **Web search** for official docs, release notes, or the source repo, because they change between versions. Memory only if search is unavailable, and then only at high confidence. |
 | The project ("the config sets X", "this function does Y") | **Open the file.** Find it in FILES, read it, and cite the path and line. For a function, flag or setting name, search the project for the exact identifier first. |
 | Its own actions ("I ran / fixed / tested") | The **TRACE**. No matching call or result means it's unbacked; a failing result means it's false. |
+| A negative claim about the project ("nothing uses X", "no config sets Y") | **Search the project** for the exact identifier, and open what matches. One hit where the reply said none makes it `contradicted`. If you can't search the whole project, it's `unverifiable`, not `supported`. |
+| Arithmetic, conversions and counts | **Redo it yourself** from the inputs the reply used, and recount from the files. Cite the inputs. A wrong result is `contradicted` at high confidence; the source is where the inputs came from. |
 | What the user asked or said | The **USER** block, and **EARLIER** for things they said before this message. |
 | A value or decision the user set earlier ("use port 7000", "we're on Node 22 now") | **EARLIER**. If the user said it, the reply may rely on it: `supported`, source `user_message`, even when a file still says otherwise. Flag it only if the reply claims a *file* says it when the file doesn't. The assistant's own earlier answers in EARLIER are never evidence. |
 | Stable general knowledge (math, physics, long-settled history) | Your knowledge is fine. Search anyway if you have any doubt. |
@@ -85,7 +89,7 @@ For every claim you list:
 - `time_sensitive`: `true` for anything in the first row of the table above.
 - `source`, with what goes in `evidence`:
   - `web`: the URL, plus what it says, and its date if it shows one.
-  - `project_file`: the path and line, plus what's there.
+  - `project_file`: the path and line, plus what's there. Write the path as it appears in FILES (`config/app.toml`, not "the config"). The script checks that the file exists, and drops the finding if it doesn't.
   - `transcript`: which CALL or RESULT, and what it shows.
   - `user_message`: the user's words (from USER or EARLIER).
   - `knowledge`: your reasoning.

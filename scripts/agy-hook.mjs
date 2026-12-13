@@ -53,7 +53,7 @@ function judgeTurn({ input, scope, prompt, answer, steps, earlier = '' }) {
     appendLog(stateRoot, { ...base, ...meta, decision: 'JUDGE_ERROR', error: res.error });
     return { error: res.error, model };
   }
-  const g = gate(res.verdict, { reply: answer, prompt });
+  const g = gate(res.verdict, { reply: answer, prompt, cwd: judgeCwd });
   appendLog(stateRoot, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(answer, 2000) });
   return { g, model };
 }
