@@ -120,6 +120,8 @@ You'll get a message starting with `[assumption-judge] HALLUCINATION`. Then:
 
 If you get `[assumption-judge] The judge could not run`, tell the user once. That reply wasn't checked.
 
+If your next prompt carries `[assumption-judge] Soft note on your PREVIOUS reply`, it is not a finding: the judge had a major doubt but wasn't sure enough to interrupt. Mention it in one short line if it still matters, or check it; never hide it, never treat it as proof.
+
 ## Check mode (no hooks, or no judge CLI)
 
 Without hooks nothing runs on its own, so you check **before** you send:
@@ -144,12 +146,14 @@ A finding only interrupts when all of these hold:
 - status `contradicted` (false), `assumed` (a guess stated as fact), or `misread_request` (answered something the user didn't ask)
 - severity `major`, and confidence of at least 0.7
 - the quote appears verbatim in your reply (for `misread_request`, it may come from the user's message)
-- it has evidence, and a `web` source includes a URL
+- it has evidence, and a `web` source includes a URL (in `url` or the evidence; a major web finding dropped only for a missing URL gets one follow-up judge run to supply it, `url_repair`)
 - a `project_file` source names a file that exists in the project
 - a `knowledge`-only finding is `contradicted` at confidence 0.9 or higher
 - a time-sensitive claim (versions, models, prices, releases) is settled by a live source, never from memory
 
 Everything else is logged in `.assumption-judge/log.jsonl` and never interrupts. `aj.mjs status` shows the counts and the last verdicts.
+
+What the judge sees (Claude Code): the progress updates you wrote during the turn plus your final message (`judge_progress`), this turn's tool calls with every call kept when the turn is long, and a short digest of your previous 2 turns' tool calls (`prior_turns`). A major finding held back only for confidence 0.5 to 0.69 (`soft_min_confidence`) or a missing URL comes back as a soft note at your next prompt (`soft_notes`). All four are on by default; set any of them in `.assumption-judge/config.json`.
 
 ## Files
 

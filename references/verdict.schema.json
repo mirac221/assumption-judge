@@ -8,7 +8,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["quote", "time_sensitive", "status", "severity", "confidence", "source", "evidence", "correction"],
+        "required": ["quote", "time_sensitive", "status", "severity", "confidence", "source", "url", "evidence", "correction"],
         "properties": {
           "quote": { "type": "string" },
           "time_sensitive": { "type": "boolean" },
@@ -16,6 +16,7 @@
           "severity": { "type": "string", "enum": ["major", "minor"] },
           "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
           "source": { "type": "string", "enum": ["web", "project_file", "transcript", "user_message", "knowledge"] },
+          "url": { "type": "string" },
           "evidence": { "type": "string" },
           "correction": { "type": "string" }
         }

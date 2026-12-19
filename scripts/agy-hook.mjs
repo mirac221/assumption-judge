@@ -15,8 +15,8 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  agyTurns, appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, readJSON,
-  readStdin, runJudge, sessionFile, stateDir, traceText, writeJSON,
+  agyTurns, appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, mergeRepair,
+  priorTraceText, readJSON, readStdin, repairPacket, runJudge, sessionFile, stateDir, traceText, urlRepairCandidates, writeJSON,
 } from './lib.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -40,11 +40,11 @@ export function resolveScope(input) {
   return { ws, stateRoot, judgeCwd, cfg: loadConfig(stateRoot) };
 }
 
-function judgeTurn({ input, scope, prompt, answer, steps, earlier = '' }) {
+function judgeTurn({ input, scope, prompt, answer, steps, earlier = '', prior = '' }) {
   const { cfg, stateRoot, judgeCwd, ws } = scope;
   const model = cfg.model === 'inherit' ? (input.modelName || 'inherit') : cfg.model;
   const packet = buildPacket({
-    prompt, reply: answer, trace: traceText(steps), cwd: judgeCwd, web: cfg.web, earlier,
+    prompt, reply: answer, trace: traceText(steps), cwd: judgeCwd, web: cfg.web, earlier, prior,
   }) + (ws ? '' : '\n\nNo project folder is open in this chat: judge project claims from the TRACE only, and facts from the web.');
   const res = runJudge({ runner: cfg.runner, packet, model, cwd: judgeCwd, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
   const base = { session: input.conversationId, platform: 'antigravity', mode: cfg.mode, workspace: ws ? 'yes' : 'none' };
@@ -53,7 +53,17 @@ function judgeTurn({ input, scope, prompt, answer, steps, earlier = '' }) {
     appendLog(stateRoot, { ...base, ...meta, decision: 'JUDGE_ERROR', error: res.error });
     return { error: res.error, model };
   }
-  const g = gate(res.verdict, { reply: answer, prompt, cwd: judgeCwd });
+  let g = gate(res.verdict, { reply: answer, prompt, cwd: judgeCwd });
+  const candidates = cfg.url_repair && cfg.web ? urlRepairCandidates(g) : [];
+  if (candidates.length) {
+    const rep = runJudge({ runner: cfg.runner, packet: repairPacket({ candidates, reply: answer, prompt, web: cfg.web }), model, cwd: judgeCwd, web: cfg.web, maxTurns: Math.min(cfg.max_turns, 15), timeoutS: cfg.timeout_s });
+    meta.repair = { tried: candidates.length, ok: rep.ok, ms: rep.ms, error: rep.ok ? undefined : clip(rep.error, 200) };
+    if (rep.ok) {
+      const before = g.counted.length;
+      g = mergeRepair(g, gate(rep.verdict, { reply: answer, prompt, cwd: judgeCwd }));
+      meta.repair.recovered = g.counted.length - before;
+    }
+  }
   appendLog(stateRoot, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(answer, 2000) });
   return { g, model };
 }
@@ -67,6 +77,7 @@ async function onStop(input) {
   const all = agyTurns(input.transcriptPath);
   const turn = all.at(-1) || { prompt: '', reply: '', steps: [] };
   const earlier = earlierText(all, cfg.context_turns);
+  const prior = priorTraceText(all, cfg.prior_turns);
   const prompt = String(input.lastUserInput || turn.prompt || '').trim();
   const answer = String(turn.reply || '').trim();
   if (!prompt || isJudgeCommand(prompt) || isManagementTurn(turn.steps)) return out({});
@@ -87,13 +98,13 @@ async function onStop(input) {
   if (cfg.mode === 'deferred') {
     // Hand the turn to a detached worker and return immediately: no freeze.
     const job = path.join(stateDir(stateRoot), 'jobs', `${Date.now()}-${process.pid}.json`);
-    writeJSON(job, { input, prompt, answer, steps: turn.steps, earlier, prompt_key: promptKey });
+    writeJSON(job, { input, prompt, answer, steps: turn.steps, earlier, prior, prompt_key: promptKey });
     const child = spawn(process.execPath, [SELF, 'bg', job], { detached: true, stdio: 'ignore', windowsHide: true, env: process.env });
     child.unref();
     return out({});
   }
 
-  const { g, error, model } = judgeTurn({ input, scope, prompt, answer, steps: turn.steps, earlier });
+  const { g, error, model } = judgeTurn({ input, scope, prompt, answer, steps: turn.steps, earlier, prior });
   if (error) {
     if (!st.error_reported) {
       writeJSON(sf, { ...st, error_reported: true });
@@ -112,7 +123,7 @@ async function onBackground(jobFile) {
   try { fs.rmSync(jobFile, { force: true }); } catch {}
   if (!job) return;
   const scope = resolveScope(job.input);
-  const { g, error, model } = judgeTurn({ input: job.input, scope, prompt: job.prompt, answer: job.answer, steps: job.steps, earlier: job.earlier || '' });
+  const { g, error, model } = judgeTurn({ input: job.input, scope, prompt: job.prompt, answer: job.answer, steps: job.steps, earlier: job.earlier || '', prior: job.prior || '' });
   const sf = sessionFile(scope.stateRoot, job.input.conversationId);
   const st = readJSON(sf, {});
   if (error) {

@@ -5,8 +5,9 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, readJSON,
-  readStdin, readTranscript, runJudge, sessionFile, traceText, turns, writeJSON,
+  appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, mergeRepair,
+  priorTraceText, readJSON, readStdin, readTranscript, repairPacket, reviewedReply, runJudge, sessionFile, softNoteMessage,
+  softNotes, traceText, turns, urlRepairCandidates, writeJSON,
 } from './lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -24,14 +25,17 @@ export async function main(mode, projArg) {
 
   if (mode === 'prompt') {
     const prompt = String(input.prompt ?? '');
+    const { soft_notes: notes, ...rest } = st;
     writeJSON(sf, {
-      ...st,
+      ...rest,
       prompt,
       prompt_id: input.prompt_id ?? null,
       prompt_at: new Date().toISOString(),
       interrupts: 0,
       skip_turn: isJudgeCommand(prompt),
     });
+    // Doubts held back from the last reply ride along with this prompt as context (UserPromptSubmit stdout).
+    if (cfg.soft_notes && notes?.length && !isJudgeCommand(prompt)) process.stdout.write(softNoteMessage(notes));
     return;
   }
   if (mode !== 'stop') return;
@@ -41,22 +45,30 @@ export async function main(mode, projArg) {
   if (!st.prompt_at) { writeJSON(sf, { ...st, armed_at: new Date().toISOString() }); return; }
   if (st.skip_turn) return;
 
-  const reply = String(input.last_assistant_message ?? '').trim();
+  const finalReply = String(input.last_assistant_message ?? '').trim();
   const base = { session: input.session_id, prompt_id: st.prompt_id ?? null };
-  if (reply.length < cfg.min_reply_chars) return appendLog(proj, { ...base, decision: 'SKIPPED', why: 'short reply' });
+  // With progress updates judged too, a short closing line ("done") can still end a turn full of claims: check later.
+  if (!cfg.judge_progress && finalReply.length < cfg.min_reply_chars) return appendLog(proj, { ...base, decision: 'SKIPPED', why: 'short reply' });
   if ((st.interrupts || 0) >= cfg.max_interrupts) {
     return appendLog(proj, { ...base, decision: 'SKIPPED', why: `interrupt cap ${cfg.max_interrupts} reached for this prompt` });
   }
 
   await sleep(1500); // the transcript is written asynchronously; give it a moment
   const all = turns(readTranscript(input.transcript_path));
-  const turn = all[all.length - 1] || { prompt: '', steps: [], model: '' };
+  const turn = all[all.length - 1] || { prompt: '', steps: [], texts: [], model: '' };
   const prompt = st.prompt || turn.prompt;
   if (isJudgeCommand(prompt) || isManagementTurn(turn.steps)) return;
   const model = cfg.model === 'inherit' ? (turn.model || 'inherit') : cfg.model;
+  // Progress updates written during the turn make claims too ("118 of 141 passed"); judge them with the final message.
+  const reply = reviewedReply(finalReply, turn.texts, { progress: cfg.judge_progress });
+  if (reply.length < cfg.min_reply_chars) return appendLog(proj, { ...base, decision: 'SKIPPED', why: 'short reply' });
+  const runner = cfg.platform === 'claude-code' ? cfg.runner : 'claude';
 
-  const packet = buildPacket({ prompt, reply, trace: traceText(turn.steps), cwd: proj, web: cfg.web, earlier: earlierText(all, cfg.context_turns) });
-  const res = runJudge({ runner: cfg.platform === 'claude-code' ? cfg.runner : 'claude', packet, model, cwd: proj, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
+  const packet = buildPacket({
+    prompt, reply, trace: traceText(turn.steps), cwd: proj, web: cfg.web,
+    earlier: earlierText(all, cfg.context_turns), prior: priorTraceText(all, cfg.prior_turns),
+  });
+  const res = runJudge({ runner, packet, model, cwd: proj, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
   const meta = { ms: res.ms, cost_usd: res.cost_usd, turns: res.turns, model };
 
   if (!res.ok) {
@@ -70,8 +82,25 @@ export async function main(mode, projArg) {
     return;
   }
 
-  const g = gate(res.verdict, { reply, prompt, cwd: proj });
-  appendLog(proj, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(reply, 2000) });
+  let g = gate(res.verdict, { reply, prompt, cwd: proj });
+
+  // A real web catch dropped only because the judge forgot the URL gets one focused follow-up run.
+  const candidates = cfg.url_repair && cfg.web ? urlRepairCandidates(g) : [];
+  if (candidates.length) {
+    const rep = runJudge({ runner, packet: repairPacket({ candidates, reply, prompt, web: cfg.web }), model, cwd: proj, web: cfg.web, maxTurns: Math.min(cfg.max_turns, 15), timeoutS: cfg.timeout_s });
+    meta.repair = { tried: candidates.length, ok: rep.ok, ms: rep.ms, cost_usd: rep.cost_usd, error: rep.ok ? undefined : clip(rep.error, 200) };
+    if (rep.ok) {
+      const before = g.counted.length;
+      g = mergeRepair(g, gate(rep.verdict, { reply, prompt, cwd: proj }));
+      meta.repair.recovered = g.counted.length - before;
+    }
+  }
+
+  const notes = cfg.soft_notes ? softNotes(g, cfg.soft_min_confidence) : [];
+  appendLog(proj, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, soft_notes: notes.length || undefined, reply: clip(reply, 2000) });
+  // Notes always describe the newest judged reply: an interrupted reply's notes must not outlive its correction.
+  const { soft_notes: _old, ...stNow } = readJSON(sf, {});
+  writeJSON(sf, g.decision !== 'HALLUCINATION' && notes.length ? { ...stNow, soft_notes: notes } : stNow);
   if (g.decision !== 'HALLUCINATION') return;
 
   const cur = readJSON(sf, {});
