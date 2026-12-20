@@ -7,8 +7,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  appendLog, earlierText, isManagementTurn, buildPacket, clip, codexTurns, gate, interruptMessage, isJudgeCommand, loadConfig, readJSON,
-  readStdin, runJudge, sessionFile, traceText, writeJSON,
+  appendLog, clip, codexTurns, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, loadConfig, priorTraceText, readJSON, readStdin, sessionFile, verdictRecord, writeJSON,
 } from './lib.mjs';
 
 const MARK = '[assumption-judge]';
@@ -46,23 +45,25 @@ export async function main(mode) {
   }
 
   const model = cfg.model === 'inherit' ? (input.model || turn.model || 'inherit') : cfg.model;
-  const packet = buildPacket({ prompt, reply, trace: traceText(turn.steps), cwd: proj, web: cfg.web, earlier: earlierText(all, cfg.context_turns) });
-  const res = runJudge({ runner: cfg.runner, packet, model, cwd: proj, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
-  const meta = { ms: res.ms, cost_usd: res.cost_usd, turns: res.turns, model, runner: cfg.runner };
+  // PRIOR and the URL repair run, like Claude Code and Antigravity: work done a turn ago isn't "never run",
+  // and a real web catch isn't lost to a missing URL.
+  const { g, error, meta } = judgeReply({
+    cfg, runner: cfg.runner, model, cwd: proj, prompt, reply, steps: turn.steps,
+    earlier: earlierText(all, cfg.context_turns), prior: priorTraceText(all, cfg.prior_turns),
+  });
 
   const block = (reason) => process.stdout.write(JSON.stringify({ decision: 'block', reason }));
 
-  if (!res.ok) {
-    appendLog(proj, { ...base, ...meta, decision: 'JUDGE_ERROR', error: res.error });
+  if (error) {
+    appendLog(proj, { ...base, ...meta, decision: 'JUDGE_ERROR', error });
     if (!st.error_reported) {
       writeJSON(sf, { ...st, error_reported: true });
-      block(`${MARK} The judge could not run, so your last reply was NOT checked: ${clip(res.error, 400)}\nTell the user once, briefly, then stop.`);
+      block(`${MARK} The judge could not run, so your last reply was NOT checked: ${clip(error, 400)}\nTell the user once, briefly, then stop.`);
     }
     return;
   }
 
-  const g = gate(res.verdict, { reply, prompt, cwd: proj });
-  appendLog(proj, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(reply, 2000) });
+  appendLog(proj, { ...base, ...meta, ...verdictRecord(g), reply: clip(reply, 2000) });
   if (g.decision !== 'HALLUCINATION') return;
   writeJSON(sf, { ...st, interrupts: (st.interrupts || 0) + 1 });
   block(interruptMessage(g, model));

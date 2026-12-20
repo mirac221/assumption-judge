@@ -153,7 +153,7 @@ A finding only interrupts when all of these hold:
 
 Everything else is logged in `.assumption-judge/log.jsonl` and never interrupts. `aj.mjs status` shows the counts and the last verdicts.
 
-What the judge sees (Claude Code): the progress updates you wrote during the turn plus your final message (`judge_progress`), this turn's tool calls with every call kept when the turn is long, and a short digest of your previous 2 turns' tool calls (`prior_turns`). A major finding held back only for confidence 0.5 to 0.69 (`soft_min_confidence`) or a missing URL comes back as a soft note at your next prompt (`soft_notes`). All four are on by default; set any of them in `.assumption-judge/config.json`.
+What the judge sees: this turn's tool calls, with every call kept when the turn is long, and a short digest of your previous 2 turns' tool calls (`prior_turns`; all live apps). In Claude Code it also sees the progress updates you wrote during the turn, not only your final message (`judge_progress`), and a major finding held back only for confidence 0.5 to 0.69 (`soft_min_confidence`) or a missing URL comes back as a soft note at your next prompt (`soft_notes`). The URL repair run works in every live app. All of these are on by default; change one with `aj.mjs set <key> <value>` (for example `set soft-notes off`).
 
 ## Files
 

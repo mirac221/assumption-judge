@@ -11,7 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  appendLog, buildPacket, clip, cursorTurns, earlierText, gate, interruptMessage, isJudgeCommand, isManagementTurn, readJSON, readStdin, runJudge, sessionFile, traceText, workspaceScope, writeJSON,
+  appendLog, clip, cursorTurns, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, priorTraceText, readJSON, readStdin, sessionFile, verdictRecord, workspaceScope, writeJSON,
 } from './lib.mjs';
 
 const MARK = '[assumption-judge]';
@@ -75,23 +75,24 @@ export async function main(mode = 'stop', scopeArg) {
   // Earlier context: from the transcript when Cursor writes one, otherwise from what the hooks recorded.
   const earlier = all.length > 1 ? earlierText(all, cfg.context_turns) : earlierText([...(st.history || []), { prompt }], cfg.context_turns);
   const model = cfg.model === 'inherit' ? (input.model || 'inherit') : cfg.model;
-  const packet = buildPacket({ prompt, reply, trace: traceText(turn.steps), cwd: scope.judgeCwd, web: cfg.web, earlier })
-    + (scope.ws ? '' : '\n\nNo project folder is open: judge project claims from the TRACE only, and facts from the web.')
-    + (turn.steps.length ? '' : '\n\nNote: Cursor gave no tool trace for this turn, so a missing CALL is NOT evidence that the assistant did not do something. Judge claimed actions by checking the project files instead, or mark them unverifiable.');
-  const res = runJudge({ runner: cfg.runner, packet, model, cwd: scope.judgeCwd, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
-  const meta = { ms: res.ms, cost_usd: res.cost_usd, turns: res.turns, model, runner: cfg.runner, key: crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 8) };
+  const { g, error, meta } = judgeReply({
+    cfg, runner: cfg.runner, model, cwd: scope.judgeCwd, prompt, reply, steps: turn.steps, earlier,
+    prior: priorTraceText(all, cfg.prior_turns), // empty when Cursor wrote no transcript
+    note: (scope.ws ? '' : '\n\nNo project folder is open: judge project claims from the TRACE only, and facts from the web.')
+      + (turn.steps.length ? '' : '\n\nNote: Cursor gave no tool trace for this turn, so a missing CALL is NOT evidence that the assistant did not do something. Judge claimed actions by checking the project files instead, or mark them unverifiable.'),
+  });
+  meta.key = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 8);
 
-  if (!res.ok) {
-    appendLog(stateRoot, { ...base, ...meta, decision: 'JUDGE_ERROR', error: res.error });
+  if (error) {
+    appendLog(stateRoot, { ...base, ...meta, decision: 'JUDGE_ERROR', error });
     if (!st.error_reported) {
       writeJSON(sf, { ...st, error_reported: true, interrupts: (st.interrupts || 0) + 1 });
-      return out({ followup_message: `${MARK} The judge could not run, so your last reply was NOT checked: ${clip(res.error, 400)}\nTell the user once, briefly, then stop.` });
+      return out({ followup_message: `${MARK} The judge could not run, so your last reply was NOT checked: ${clip(error, 400)}\nTell the user once, briefly, then stop.` });
     }
     return out({});
   }
 
-  const g = gate(res.verdict, { reply, prompt, cwd: scope.judgeCwd });
-  appendLog(stateRoot, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(reply, 2000) });
+  appendLog(stateRoot, { ...base, ...meta, ...verdictRecord(g), reply: clip(reply, 2000) });
   if (g.decision !== 'HALLUCINATION') return out({});
   writeJSON(sf, { ...readJSON(sf, {}), interrupts: (st.interrupts || 0) + 1 });
   return out({ followup_message: interruptMessage(g, model) });

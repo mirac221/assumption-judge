@@ -258,3 +258,79 @@ test('workspace roots: file URIs and /c:/ paths are fixed, and a % in a folder n
   assert.equal(workspaceScope(['/nonexistent/x', dir]).ws, dir);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// ---------- Codex and Cursor: PRIOR and the URL repair run, like Claude Code ----------
+const CODEX_HOOK = path.join(ROOT, 'scripts', 'codex-hook.mjs');
+
+function webJudge(dir, kind) {
+  // First run: a real web catch, but no URL (the gate drops it). The repair run supplies the page.
+  const claim = { quote: 'Node 20 is the newest LTS', time_sensitive: true, status: 'contradicted', severity: 'major', confidence: 0.9,
+    source: 'web', url: '', evidence: 'the release page lists a newer LTS', correction: 'A newer LTS exists.' };
+  const body = `
+const fs = require('fs');
+const packet = ${kind === 'codex' ? "fs.readFileSync(0, 'utf8')" : "''"};
+fs.appendFileSync(process.env.AJ_TEST_PACKETS, packet + '\\n=====\\n');
+const repair = packet.includes('a URL check');
+const claim = ${JSON.stringify(claim)};
+if (repair) claim.url = 'https://nodejs.org/en/about/previous-releases';
+const v = { claims: [claim], checked: 1, verdict: 'HALLUCINATION', summary: 's' };
+const o = process.argv[process.argv.indexOf('-o') + 1];
+fs.writeFileSync(o, JSON.stringify(v));`;
+  return fakeBin(dir, kind, body);
+}
+
+test('Codex hook: the judge sees PRIOR, and a URL-less web catch is repaired instead of lost', { skip: !posix }, async () => {
+  const dir = tmp();
+  const { saveConfig } = await import('../scripts/lib.mjs');
+  saveConfig(dir, { enabled: true, platform: 'codex', runner: 'codex', model: 'inherit' });
+  const rollout = path.join(dir, 'rollout.jsonl');
+  const msg = (role, text) => ({ type: 'response_item', payload: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] } });
+  fs.writeFileSync(rollout, [
+    msg('user', 'run the tests'),
+    { type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"cmd":"npm test"}' } },
+    { type: 'response_item', payload: { type: 'function_call_output', output: '12 passing' } },
+    msg('assistant', 'All 12 pass.'),
+    msg('user', 'which node should prod use?'),
+    msg('assistant', 'Node 20 is the newest LTS, and the 12 tests I ran pass on it.'),
+  ].map((e) => JSON.stringify(e)).join('\n'));
+  const packets = path.join(dir, 'packets.txt');
+  const r = spawnSync(process.execPath, [CODEX_HOOK, 'stop'], {
+    encoding: 'utf8', cwd: dir,
+    input: JSON.stringify({ cwd: dir, session_id: 's', transcript_path: rollout, last_assistant_message: 'Node 20 is the newest LTS, and the 12 tests I ran pass on it.' }),
+    env: { ...process.env, ASSUMPTION_JUDGE_CODEX: webJudge(dir, 'codex'), AJ_TEST_PACKETS: packets },
+  });
+  const sent = fs.readFileSync(packets, 'utf8').split('\n=====\n');
+  assert.match(sent[0], /<<<PRIOR\n[\s\S]*npm test[\s\S]*12 passing/);
+  assert.match(sent[1], /a URL check/);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, 'block');
+  assert.match(out.reason, /nodejs\.org/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Cursor hook: the judge sees PRIOR from the Cursor transcript', { skip: !posix }, async () => {
+  const dir = tmp();
+  const { saveConfig } = await import('../scripts/lib.mjs');
+  saveConfig(dir, { enabled: true, platform: 'cursor', runner: 'claude' });
+  const tr = path.join(dir, 't.jsonl');
+  fs.writeFileSync(tr, [
+    { role: 'user', message: { content: [{ type: 'text', text: '<user_query>run the tests</user_query>' }] } },
+    { role: 'assistant', message: { content: [{ type: 'tool_use', name: 'Shell', input: { command: 'npm test' } }] } },
+    { role: 'user', message: { content: [{ type: 'tool_result', content: '12 passing' }] } },
+    { role: 'user', message: { content: [{ type: 'text', text: '<user_query>are we good?</user_query>' }] } },
+    { role: 'assistant', message: { content: [{ type: 'text', text: 'Yes, the 12 tests I ran pass.' }] } },
+  ].map((e) => JSON.stringify(e)).join('\n'));
+  const packets = path.join(dir, 'packets.txt');
+  const claude = fakeBin(dir, 'claude', `
+require('fs').appendFileSync(process.env.AJ_TEST_PACKETS, require('fs').readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify({ type: 'result', structured_output: ${JSON.stringify(PASS_VERDICT)} }));`);
+  const hook = path.join(ROOT, 'scripts', 'cursor-hook.mjs');
+  const env = { ...process.env, ASSUMPTION_JUDGE_CLAUDE: claude, AJ_TEST_PACKETS: packets };
+  const run = (mode, input) => spawnSync(process.execPath, [hook, mode], { encoding: 'utf8', env, input: JSON.stringify({ workspace_roots: [dir], conversation_id: 'c', ...input }) });
+  run('prompt', { prompt: 'are we good?' });
+  run('response', { text: 'Yes, the 12 tests I ran pass.' });
+  const r = run('stop', { status: 'completed', transcript_path: tr });
+  assert.equal(r.stdout, '{}');
+  assert.match(fs.readFileSync(packets, 'utf8'), /<<<PRIOR\n[\s\S]*npm test[\s\S]*12 passing/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  agyTurns, appendLog, buildPacket, clip, earlierText, gate, interruptMessage, isJudgeCommand, isManagementTurn, mergeRepair, priorTraceText, readJSON, readStdin, repairPacket, repairTimeout, runJudge, sessionFile, stateDir, traceText, urlRepairCandidates, workspaceScope, writeJSON,
+  agyTurns, appendLog, clip, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, priorTraceText, readJSON, readStdin, sessionFile, stateDir, verdictRecord, workspaceScope, writeJSON,
 } from './lib.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -26,29 +26,16 @@ export const resolveScope = (input) => workspaceScope(input.workspacePaths);
 function judgeTurn({ input, scope, prompt, answer, steps, earlier = '', prior = '' }) {
   const { cfg, stateRoot, judgeCwd, ws } = scope;
   const model = cfg.model === 'inherit' ? (input.modelName || 'inherit') : cfg.model;
-  const packet = buildPacket({
-    prompt, reply: answer, trace: traceText(steps), cwd: judgeCwd, web: cfg.web, earlier, prior,
-  }) + (ws ? '' : '\n\nNo project folder is open in this chat: judge project claims from the TRACE only, and facts from the web.');
-  const res = runJudge({ runner: cfg.runner, packet, model, cwd: judgeCwd, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
+  const { g, error, meta } = judgeReply({
+    cfg, runner: cfg.runner, model, cwd: judgeCwd, prompt, reply: answer, steps, earlier, prior,
+    note: ws ? '' : '\n\nNo project folder is open in this chat: judge project claims from the TRACE only, and facts from the web.',
+  });
   const base = { session: input.conversationId, platform: 'antigravity', mode: cfg.mode, workspace: ws ? 'yes' : 'none' };
-  const meta = { ms: res.ms, turns: res.turns, model, runner: cfg.runner, retried: res.retried || undefined };
-  if (!res.ok) {
-    appendLog(stateRoot, { ...base, ...meta, decision: 'JUDGE_ERROR', error: res.error });
-    return { error: res.error, model };
+  if (error) {
+    appendLog(stateRoot, { ...base, ...meta, decision: 'JUDGE_ERROR', error });
+    return { error, model };
   }
-  let g = gate(res.verdict, { reply: answer, prompt, cwd: judgeCwd });
-  const repairS = repairTimeout(res.ms || 0, cfg.timeout_s);
-  const candidates = cfg.url_repair && cfg.web && repairS ? urlRepairCandidates(g) : [];
-  if (candidates.length) {
-    const rep = runJudge({ runner: cfg.runner, packet: repairPacket({ candidates, reply: answer, prompt, web: cfg.web }), model, cwd: judgeCwd, web: cfg.web, maxTurns: Math.min(cfg.max_turns, 15), timeoutS: repairS });
-    meta.repair = { tried: candidates.length, ok: rep.ok, ms: rep.ms, error: rep.ok ? undefined : clip(rep.error, 200) };
-    if (rep.ok) {
-      const before = g.counted.length;
-      g = mergeRepair(g, gate(rep.verdict, { reply: answer, prompt, cwd: judgeCwd }));
-      meta.repair.recovered = g.counted.length - before;
-    }
-  }
-  appendLog(stateRoot, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(answer, 2000) });
+  appendLog(stateRoot, { ...base, ...meta, ...verdictRecord(g), reply: clip(answer, 2000) });
   return { g, model };
 }
 

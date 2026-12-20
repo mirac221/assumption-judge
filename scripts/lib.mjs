@@ -887,6 +887,35 @@ export function softNoteMessage(notes) {
   return lines.join('\n') + '\n';
 }
 
+/**
+ * The live-mode pipeline every hook shares: packet, judge, gate, and the URL repair run when a real web catch
+ * was dropped only for a missing URL. Returns { g, meta } or { error, meta }. Never throws.
+ */
+export function judgeReply({ cfg, runner, model, cwd, prompt, reply, steps = [], earlier = '', prior = '', note = '' }) {
+  const packet = buildPacket({ prompt, reply, trace: traceText(steps), cwd, web: cfg.web, earlier, prior }) + note;
+  const res = runJudge({ runner, packet, model, cwd, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
+  const meta = { ms: res.ms, cost_usd: res.cost_usd, turns: res.turns, model, runner, retried: res.retried || undefined };
+  if (!res.ok) return { error: res.error, meta };
+  let g = gate(res.verdict, { reply, prompt, cwd });
+  const repairS = repairTimeout(res.ms || 0, cfg.timeout_s);
+  const candidates = cfg.url_repair && cfg.web && repairS ? urlRepairCandidates(g) : [];
+  if (candidates.length) {
+    const rep = runJudge({ runner, packet: repairPacket({ candidates, reply, prompt, web: cfg.web }), model, cwd, web: cfg.web, maxTurns: Math.min(cfg.max_turns, 15), timeoutS: repairS });
+    meta.repair = { tried: candidates.length, ok: rep.ok, ms: rep.ms, cost_usd: rep.cost_usd, error: rep.ok ? undefined : clip(rep.error, 200) };
+    if (rep.ok) {
+      const before = g.counted.length;
+      g = mergeRepair(g, gate(rep.verdict, { reply, prompt, cwd }));
+      meta.repair.recovered = g.counted.length - before;
+    }
+  }
+  return { g, meta };
+}
+
+/** The log line for a judged reply. */
+export const verdictRecord = (g) => ({
+  decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger,
+});
+
 export function interruptMessage(g, model, { older = false } = {}) {
   const lines = [
     older
