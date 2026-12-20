@@ -22,7 +22,8 @@ const HELP = `assumption-judge ${VERSION}
         or with --global into ~/.cursor/hooks.json. A catch comes back to the agent as a follow-up message.
   aj.mjs off [--global]           Stop judging (disables or removes the hook entries).
   aj.mjs status [--global]        Settings and the last verdicts.
-  aj.mjs set <key> <value> [--global]  model | runner | mode | max-interrupts | min-reply-chars | max-turns | timeout-s | web | context-turns
+  aj.mjs set <key> <value> [--global]  model | runner | mode | max-interrupts | min-reply-chars | max-turns | timeout-s | web |
+        context-turns | prior-turns | judge-progress | url-repair | soft-notes | soft-min-confidence  (on/off for yes/no keys)
   aj.mjs check [--platform p] [--transcript auto|<file>] [--prompt-file f --reply-file f [--trace-file f]] [--model m]
         Judge one reply now, synchronously: the last finished reply of THIS app's current conversation.
         It never reads another app's transcripts; if it can't tell which app it runs in, it asks for --platform.
@@ -55,6 +56,17 @@ function checkModel(m, runner = 'claude') {
 }
 
 const RUNNERS = ['claude', 'agy', 'codex', 'cursor'];
+// "2" -> 2; "abc" or "-1" dies, so a typo can't save NaN (stored as null, which silently disabled judging).
+const numberArg = (name, v) => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) die(`${name} needs a number of 0 or more`);
+  return n;
+};
+const yesNo = (name, v) => {
+  if (/^(true|on|1|yes)$/i.test(v)) return true;
+  if (/^(false|off|0|no)$/i.test(v)) return false;
+  return die(`${name} needs on or off`);
+};
 const binFor = (runner) => ({ agy: agyBin, codex: codexBin, cursor: cursorBin }[runner] || claudeBin)();
 const envFor = (runner) => `ASSUMPTION_JUDGE_${{ agy: 'AGY', codex: 'CODEX', cursor: 'CURSOR' }[runner] || 'CLAUDE'}`;
 
@@ -207,7 +219,7 @@ switch (cmd) {
       model,
       mode,
       web: flag('no-web') ? false : cfg.web,
-      max_interrupts: Number(opt('max-interrupts', cfg.max_interrupts)),
+      max_interrupts: numberArg('--max-interrupts', opt('max-interrupts', cfg.max_interrupts)),
       skill_dir: SKILL_DIR,
       version: VERSION,
       enabled_at: new Date().toISOString(),
@@ -260,8 +272,8 @@ switch (cmd) {
     if (k === 'mode' && !['sync', 'deferred'].includes(value)) die('mode must be sync or deferred');
     if (k === 'model') checkModel(value, cfg.runner);
     if (k === 'runner' && !RUNNERS.includes(value)) die(`runner must be one of ${RUNNERS.join(', ')}`);
-    cfg[k] = ['model', 'runner', 'mode'].includes(k) ? value : k === 'web' ? !/^(false|off|0|no)$/i.test(value) : Number(value);
-    if (typeof cfg[k] === 'number' && !Number.isFinite(cfg[k])) die(`${key} needs a number`);
+    // Each key keeps the type of its default: judge_progress, url_repair and soft_notes are on/off like web.
+    cfg[k] = typeof DEFAULTS[k] === 'boolean' ? yesNo(key, value) : typeof DEFAULTS[k] === 'number' ? numberArg(key, value) : value;
     saveConfig(proj, cfg);
     console.log(`${key} = ${cfg[k]}`);
     break;
@@ -284,8 +296,10 @@ switch (cmd) {
   }
   case 'check': {
     const cfg = loadConfig(proj);
+    const runner = opt('runner', cfg.runner);
+    if (!RUNNERS.includes(runner)) die(`--runner must be one of ${RUNNERS.join(', ')}`);
     const model = opt('model', cfg.model);
-    checkModel(model, cfg.runner);
+    checkModel(model, runner); // the runner the judge will use, not the saved one: agy and Cursor ids aren't claude aliases
     let prompt, reply, trace, turnModel = '', earlier = '';
     if (opt('reply-file')) {
       reply = readText(opt('reply-file'));
@@ -314,7 +328,6 @@ switch (cmd) {
     }
     const m = model === 'inherit' ? (turnModel || 'inherit') : model;
     console.error(`assumption-judge: judging with ${m}${cfg.web ? ' + web' : ''}…`);
-    const runner = opt('runner', cfg.runner);
     const res = runJudge({ runner, packet: buildPacket({ prompt, reply, trace, cwd: proj, web: cfg.web, earlier }), model: m, cwd: proj, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
     if (!res.ok) { appendLog(proj, { decision: 'JUDGE_ERROR', manual: true, error: res.error, model: m }); die(res.error); }
     const g = gate(res.verdict, { reply, prompt, cwd: proj });
