@@ -169,3 +169,46 @@ test("an earlier answer can't pose as the user's words in EARLIER", () => {
   assert.equal(e.match(/USER SAID/g).length, 1); // only the real one
   assert.equal(e.match(/--- \d+ turn/g).length, 1);
 });
+
+// ---------- Antigravity runner: retries fit inside the hook ----------
+import { runJudge } from '../scripts/lib.mjs';
+
+function deniedAgy(dir) {
+  return fakeBin(dir, 'agy', `
+const fs = require('fs');
+fs.appendFileSync(process.env.AJ_TEST_COUNT, 'agy\\n');
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.AJ_TEST_SLEEP_MS || 0));
+process.stdout.write(JSON.stringify({ status: 'SUCCESS', response: 'I will run cat', denied_actions: [{ action: 'run_command' }] }));`);
+}
+function passClaude(dir) {
+  return fakeBin(dir, 'claude', `
+require('fs').appendFileSync(process.env.AJ_TEST_COUNT, 'claude\\n');
+process.stdout.write(JSON.stringify({ type: 'result', structured_output: ${JSON.stringify(PASS_VERDICT)}, num_turns: 1 }));`);
+}
+const withEnv = (vars, fn) => {
+  const old = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  try { return fn(); } finally { for (const [k, v] of Object.entries(old)) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+};
+
+test('agy tool denial: retry, then claude fallback, and ms counts all of it', { skip: !posix }, () => {
+  const dir = tmp();
+  const count = path.join(dir, 'count');
+  const r = withEnv({ ASSUMPTION_JUDGE_AGY: deniedAgy(dir), ASSUMPTION_JUDGE_CLAUDE: passClaude(dir), AJ_TEST_COUNT: count, AJ_TEST_SLEEP_MS: '1000' },
+    () => runJudge({ runner: 'agy', packet: 'p', model: 'inherit', cwd: dir, timeoutS: 540, hookS: 95 }));
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(fs.readFileSync(count, 'utf8').trim().split('\n'), ['agy', 'agy', 'claude']);
+  assert.ok(r.ms >= 2000, `ms ${r.ms} should include both agy runs`);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('agy tool denial: no retry when the hook has no room left for one', { skip: !posix }, () => {
+  const dir = tmp();
+  const count = path.join(dir, 'count');
+  const r = withEnv({ ASSUMPTION_JUDGE_AGY: deniedAgy(dir), ASSUMPTION_JUDGE_CLAUDE: passClaude(dir), AJ_TEST_COUNT: count, AJ_TEST_SLEEP_MS: '6000' },
+    () => runJudge({ runner: 'agy', packet: 'p', model: 'inherit', cwd: dir, timeoutS: 540, hookS: 65 }));
+  assert.equal(r.ok, false);
+  assert.match(r.error, /no time left/);
+  assert.deepEqual(fs.readFileSync(count, 'utf8').trim().split('\n'), ['agy']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

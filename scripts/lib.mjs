@@ -559,19 +559,30 @@ const AGY_TOOLS_NOTE = [
   'The tool names in the brief (Read, Grep, Glob, WebSearch) mean your equivalents.',
 ].join(' ');
 
+// Retries and the claude fallback share one clock with the first run, so a sync Stop hook (600 s) isn't killed
+// mid-judge with no verdict. ms reports the whole time, so the URL repair that may follow fits too.
 function runAgyJudge(opts) {
-  const first = runAgyJudgeOnce(opts);
-  if (first.ok || !first.denied) return first; // quota and other agy errors come back as-is: retrying won't help
-  // The judge reached for a shell command and headless mode killed the run. One retry, told plainly.
-  const second = runAgyJudgeOnce({ ...opts, retry: true });
-  if (second.ok) return { ...second, retried: true };
+  const started = Date.now();
+  const deadline = started + ((opts.hookS ?? 600) - 30) * 1000;
+  const secsLeft = () => Math.floor((deadline - Date.now()) / 1000);
+  const done = (r, extra = {}) => ({ ...r, ...extra, ms: Date.now() - started });
+  const first = runAgyJudgeOnce({ ...opts, deadline, timeoutS: Math.min(opts.timeoutS ?? 540, secsLeft() - 30) });
+  if (first.ok || !first.denied) return done(first); // quota and other agy errors come back as-is: retrying won't help
+  // The judge reached for a shell command and headless mode killed the run. One retry, told plainly,
+  // if there's time for it (agy gets its print timeout plus 30 s to exit).
+  let second = first;
+  if (secsLeft() >= 60) {
+    second = runAgyJudgeOnce({ ...opts, deadline, timeoutS: Math.min(opts.timeoutS ?? 540, secsLeft() - 30), retry: true });
+    if (second.ok) return done(second, { retried: true });
+  }
   // Still denied: use the claude CLI judge (read/search tools only, never a shell) if it's installed.
-  const viaClaude = runClaudeJudge({ ...opts, model: /^claude-|^(sonnet|opus|haiku|fable)$/.test(opts.model || '') ? opts.model.replace(/-thinking$/, '') : 'sonnet' });
-  if (viaClaude.ok) return { ...viaClaude, runner: 'claude (fallback after agy tool denial)' };
-  return { ...second, error: `${second.error} (also on retry, and the claude CLI fallback failed: ${viaClaude.error})` };
+  if (secsLeft() < 30) return done(second, { error: `${second.error} (no time left in the hook to retry)` });
+  const viaClaude = runClaudeJudge({ ...opts, timeoutS: Math.min(opts.timeoutS ?? 540, secsLeft()), model: /^claude-|^(sonnet|opus|haiku|fable)$/.test(opts.model || '') ? opts.model.replace(/-thinking$/, '') : 'sonnet' });
+  if (viaClaude.ok) return done(viaClaude, { runner: 'claude (fallback after agy tool denial)' });
+  return done(second, { error: `${second.error} (also on retry, and the claude CLI fallback failed: ${viaClaude.error})` });
 }
 
-function runAgyJudgeOnce({ packet, model, cwd, timeoutS = 540, retry = false }) {
+function runAgyJudgeOnce({ packet, model, cwd, timeoutS = 540, retry = false, deadline = Infinity }) {
   const RETRY_NOTE = retry ? 'YOUR PREVIOUS ATTEMPT RAN A SHELL COMMAND AND WAS KILLED. Do not run any command at all this time. ' : '';
   // agy takes the prompt as an argument, and Windows caps a command line at ~32k chars.
   // Inline the packet when it fits; otherwise put it in a file the judge opens with its file viewer.
@@ -613,11 +624,12 @@ function runAgyJudgeOnce({ packet, model, cwd, timeoutS = 540, retry = false }) 
   // Quota, auth or model errors: say what agy said, so the user can act on it ("resets in 76h").
   if (out.error && !verdict) return { ok: false, ...meta, error: `agy couldn't run the judge: ${clip(out.error, 300)}${/quota|exhausted|429/i.test(out.error) ? ' Pick another model (agy models; Gemini and Claude draw from separate quotas) with "aj.mjs set model <id>", or another runner.' : ''}` };
   // The judge sometimes ends with a prose verdict instead of JSON. Ask once more, in the same conversation.
-  if (!verdict && out.status === 'SUCCESS' && out.conversation_id && !retry) {
+  const fixS = Math.min(120, Math.floor((deadline - Date.now()) / 1000) - 30); // fits in what's left of the hook
+  if (!verdict && out.status === 'SUCCESS' && out.conversation_id && !retry && fixS >= 20) {
     const fix = spawnSync(agyBin(), ['-p', 'Output ONLY the verdict JSON for your review now, matching the schema exactly. No prose, no code fences.', '--conversation', out.conversation_id,
       ...(model && model !== 'inherit' ? ['--model', model] : []), '--mode', 'plan', '--output-format', 'json',
-      '--json-schema', path.join(SKILL_DIR, 'references', 'verdict.schema.json'), '--print-timeout', '120s'], {
-      cwd, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 150000, windowsHide: true, env: { ...process.env, ASSUMPTION_JUDGE_CHILD: '1' },
+      '--json-schema', path.join(SKILL_DIR, 'references', 'verdict.schema.json'), '--print-timeout', `${fixS}s`], {
+      cwd, encoding: 'utf8', maxBuffer: 1 << 28, timeout: (fixS + 30) * 1000, windowsHide: true, env: { ...process.env, ASSUMPTION_JUDGE_CHILD: '1' },
     });
     let o2 = null;
     try { o2 = JSON.parse(fix.stdout); } catch {}
