@@ -866,9 +866,11 @@ export function softNoteMessage(notes) {
   return lines.join('\n') + '\n';
 }
 
-export function interruptMessage(g, model) {
+export function interruptMessage(g, model, { older = false } = {}) {
   const lines = [
-    `[assumption-judge] HALLUCINATION in your last reply (independent judge, model ${model || 'default'}).`,
+    older
+      ? `[assumption-judge] HALLUCINATION in your reply BEFORE the user's latest message (independent judge, model ${model || 'default'}; it finished late).`
+      : `[assumption-judge] HALLUCINATION in your last reply (independent judge, model ${model || 'default'}).`,
     'The user has not seen this yet. Tell them plainly what was wrong, correct it, and do not repeat the claim.',
     'If you have hard evidence the judge is wrong, show the user that evidence instead of quietly ignoring this.',
     'To double-check, open the cited file or source directly with your file-reading tool rather than a shell command.',

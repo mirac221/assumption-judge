@@ -98,15 +98,20 @@ export async function main(mode, projArg) {
   }
 
   const notes = cfg.soft_notes ? softNotes(g, cfg.soft_min_confidence) : [];
-  appendLog(proj, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, soft_notes: notes.length || undefined, reply: clip(reply, 2000) });
-  // Notes always describe the newest judged reply: an interrupted reply's notes must not outlive its correction.
-  const { soft_notes: _old, ...stNow } = readJSON(sf, {});
-  writeJSON(sf, g.decision !== 'HALLUCINATION' && notes.length ? { ...stNow, soft_notes: notes } : stNow);
+  // The judge runs in the background for minutes: the user may have sent a new message meanwhile. Then this
+  // verdict is about the reply before last, and the state file already belongs to the newer prompt.
+  const stNow = readJSON(sf, {});
+  const movedOn = stNow.prompt_at !== st.prompt_at;
+  appendLog(proj, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, soft_notes: notes.length || undefined, moved_on: movedOn || undefined, reply: clip(reply, 2000) });
+  if (!movedOn) {
+    // Notes always describe the newest judged reply: an interrupted reply's notes must not outlive its correction.
+    const { soft_notes: _old, ...rest } = stNow;
+    const keepNotes = g.decision !== 'HALLUCINATION' && notes.length;
+    writeJSON(sf, { ...rest, ...(keepNotes ? { soft_notes: notes } : {}), ...(g.decision === 'HALLUCINATION' ? { interrupts: (rest.interrupts || 0) + 1 } : {}) });
+  }
   if (g.decision !== 'HALLUCINATION') return;
-
-  const cur = readJSON(sf, {});
-  writeJSON(sf, { ...cur, interrupts: (cur.interrupts || 0) + 1 });
-  process.stderr.write(interruptMessage(g, model));
+  // A newer prompt keeps its own interrupt cap; the catch is still raised, marked as being about an older reply.
+  process.stderr.write(interruptMessage(g, model, { older: movedOn }));
   process.exitCode = 2;
 }
 

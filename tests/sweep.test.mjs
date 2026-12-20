@@ -212,3 +212,37 @@ test('agy tool denial: no retry when the hook has no room left for one', { skip:
   assert.deepEqual(fs.readFileSync(count, 'utf8').trim().split('\n'), ['agy']);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// ---------- Claude Code: a verdict that lands after the user moved on ----------
+const WATCH = path.join(ROOT, 'scripts', 'watch.mjs');
+
+function lateJudge(dir, confidence) {
+  const verdict = { claims: [{ quote: 'listens on port 8080', time_sensitive: false, status: 'contradicted', severity: 'major', confidence,
+    source: 'transcript', url: '', evidence: 'RESULT shows 9090', correction: 'x' }], checked: 1, verdict: 'HALLUCINATION', summary: 's' };
+  // While "judging", a new user prompt arrives and the prompt hook rewrites the session state.
+  return fakeBin(dir, 'claude', `
+const fs = require('fs'), sf = process.env.AJ_TEST_SF;
+const st = JSON.parse(fs.readFileSync(sf, 'utf8'));
+fs.writeFileSync(sf, JSON.stringify({ ...st, prompt: 'newer', prompt_at: 'later', interrupts: 0 }));
+process.stdout.write(JSON.stringify({ type: 'result', structured_output: ${JSON.stringify(verdict)} }));`);
+}
+
+for (const [label, conf] of [['a soft note', 0.6], ['an interrupt', 0.95]]) {
+  test(`${label} from a late verdict is not pinned on the newer prompt`, { skip: !posix }, async () => {
+    const dir = tmp();
+    const { saveConfig, sessionFile, writeJSON, readJSON } = await import('../scripts/lib.mjs');
+    saveConfig(dir, { enabled: true });
+    const sf = sessionFile(dir, 's1');
+    writeJSON(sf, { prompt: 'which port?', prompt_at: 'earlier', interrupts: 0 });
+    const r = spawnSync(process.execPath, [WATCH, 'stop', dir], {
+      encoding: 'utf8', input: JSON.stringify({ session_id: 's1', last_assistant_message: 'The server listens on port 8080 here.' }),
+      env: { ...process.env, ASSUMPTION_JUDGE_CLAUDE: lateJudge(dir, conf), AJ_TEST_SF: sf },
+    });
+    const st = readJSON(sf, {});
+    assert.equal(st.prompt, 'newer');
+    assert.equal(st.soft_notes, undefined);
+    assert.equal(st.interrupts, 0);
+    if (conf > 0.9) assert.match(r.stderr, /BEFORE the user's latest message/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+}
