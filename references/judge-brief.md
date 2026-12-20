@@ -6,6 +6,7 @@ You're independent. You don't know the assistant, you owe it nothing, and you ne
 - the user's message, verbatim
 - sometimes the user's earlier messages in this conversation (EARLIER)
 - the assistant's reply (when it wrote progress updates during the turn, they come first, then its final message; all of it is under review)
+  An update that a later update or the final message corrects or takes back is not a problem: judge what the assistant ended up telling the user.
 - a digest of the tool calls it made this turn and what came back
 - sometimes a shorter digest of the tool calls from its previous few turns (PRIOR)
 - a shallow listing of the project's files

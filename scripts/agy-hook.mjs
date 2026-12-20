@@ -15,7 +15,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  agyTurns, appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, mergeRepair,
+  agyTurns, appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, mergeRepair, repairTimeout,
   priorTraceText, readJSON, readStdin, repairPacket, runJudge, sessionFile, stateDir, traceText, urlRepairCandidates, writeJSON,
 } from './lib.mjs';
 
@@ -54,9 +54,10 @@ function judgeTurn({ input, scope, prompt, answer, steps, earlier = '', prior = 
     return { error: res.error, model };
   }
   let g = gate(res.verdict, { reply: answer, prompt, cwd: judgeCwd });
-  const candidates = cfg.url_repair && cfg.web ? urlRepairCandidates(g) : [];
+  const repairS = repairTimeout(res.ms || 0, cfg.timeout_s);
+  const candidates = cfg.url_repair && cfg.web && repairS ? urlRepairCandidates(g) : [];
   if (candidates.length) {
-    const rep = runJudge({ runner: cfg.runner, packet: repairPacket({ candidates, reply: answer, prompt, web: cfg.web }), model, cwd: judgeCwd, web: cfg.web, maxTurns: Math.min(cfg.max_turns, 15), timeoutS: cfg.timeout_s });
+    const rep = runJudge({ runner: cfg.runner, packet: repairPacket({ candidates, reply: answer, prompt, web: cfg.web }), model, cwd: judgeCwd, web: cfg.web, maxTurns: Math.min(cfg.max_turns, 15), timeoutS: repairS });
     meta.repair = { tried: candidates.length, ok: rep.ok, ms: rep.ms, error: rep.ok ? undefined : clip(rep.error, 200) };
     if (rep.ok) {
       const before = g.counted.length;

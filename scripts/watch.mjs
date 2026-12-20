@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, mergeRepair,
+  appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, mergeRepair, repairTimeout,
   priorTraceText, readJSON, readStdin, readTranscript, repairPacket, reviewedReply, runJudge, sessionFile, softNoteMessage,
   softNotes, traceText, turns, urlRepairCandidates, writeJSON,
 } from './lib.mjs';
@@ -85,9 +85,10 @@ export async function main(mode, projArg) {
   let g = gate(res.verdict, { reply, prompt, cwd: proj });
 
   // A real web catch dropped only because the judge forgot the URL gets one focused follow-up run.
-  const candidates = cfg.url_repair && cfg.web ? urlRepairCandidates(g) : [];
+  const repairS = repairTimeout(res.ms || 0, cfg.timeout_s);
+  const candidates = cfg.url_repair && cfg.web && repairS ? urlRepairCandidates(g) : [];
   if (candidates.length) {
-    const rep = runJudge({ runner, packet: repairPacket({ candidates, reply, prompt, web: cfg.web }), model, cwd: proj, web: cfg.web, maxTurns: Math.min(cfg.max_turns, 15), timeoutS: cfg.timeout_s });
+    const rep = runJudge({ runner, packet: repairPacket({ candidates, reply, prompt, web: cfg.web }), model, cwd: proj, web: cfg.web, maxTurns: Math.min(cfg.max_turns, 15), timeoutS: repairS });
     meta.repair = { tried: candidates.length, ok: rep.ok, ms: rep.ms, cost_usd: rep.cost_usd, error: rep.ok ? undefined : clip(rep.error, 200) };
     if (rep.ok) {
       const before = g.counted.length;

@@ -750,6 +750,12 @@ export function urlRepairCandidates(g) {
   return (g?.dropped || []).filter((c) => isProblem(c) && c.dropped_because?.length === 1 && c.dropped_because[0] === NO_URL);
 }
 
+/** Seconds the repair run may take: what's left of the Stop hook's 600 s after the first run, or 0 to skip it. */
+export function repairTimeout(elapsedMs, timeoutS, hookS = 600) {
+  const left = Math.floor(hookS - 30 - elapsedMs / 1000);
+  return left >= 30 ? Math.min(timeoutS, left) : 0;
+}
+
 /** One focused follow-up: re-check only these claims and name the page, or give them up. */
 export function repairPacket({ candidates, reply, prompt, web }) {
   const list = candidates.map((c, i) => [
@@ -783,7 +789,9 @@ export function repairPacket({ candidates, reply, prompt, web }) {
 
 /** Merges a repair run's gated result into the original one: repaired findings move from dropped to counted. */
 export function mergeRepair(g, repaired) {
-  const fixed = (repaired?.counted || []).filter((c) => c.source === 'web');
+  // Only findings that were sent for repair can come back: a new claim the repair run raised on its own skipped the full judge.
+  const asked = new Set((g.dropped || []).filter((c) => isProblem(c) && c.dropped_because?.length === 1 && c.dropped_because[0] === NO_URL).map((c) => norm(c.quote)));
+  const fixed = (repaired?.counted || []).filter((c) => c.source === 'web' && asked.has(norm(c.quote)));
   const keys = new Set(fixed.map((c) => norm(c.quote)));
   // A finding the repair run couldn't back with a page is marked, so it doesn't come back later as a soft note either.
   const dropped = g.dropped

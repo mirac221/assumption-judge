@@ -173,3 +173,21 @@ test('watch.mjs prompt hook prints pending soft notes once, then clears them', a
   assert.equal(readJSON(sf, {}).soft_notes, undefined);
   assert.equal(run().stdout, '');
 });
+
+test('mergeRepair only takes back findings that were sent for repair', async () => {
+  const { mergeRepair } = await import('../scripts/lib.mjs');
+  const g = { counted: [], decision: 'PASS', dropped: [{ quote: 'Node 24 is the newest LTS', status: 'contradicted', severity: 'major', confidence: 0.85, source: 'web', evidence: 'x', dropped_because: ['web source without a URL'] }] };
+  const repaired = { counted: [
+    { quote: 'Node 24 is the newest LTS', source: 'web', url: 'https://nodejs.org/' },
+    { quote: 'React 20 shipped yesterday', source: 'web', url: 'https://react.dev/' },
+  ] };
+  const m = mergeRepair(g, repaired);
+  assert.deepEqual(m.counted.map((c) => c.quote), ['Node 24 is the newest LTS']);
+});
+
+test('repairTimeout fits the repair run inside the Stop hook', async () => {
+  const { repairTimeout } = await import('../scripts/lib.mjs');
+  assert.equal(repairTimeout(10_000, 540), 540);
+  assert.equal(repairTimeout(400_000, 540), 170);
+  assert.equal(repairTimeout(560_000, 540), 0);
+});
