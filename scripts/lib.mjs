@@ -24,6 +24,7 @@ export const DEFAULTS = {
   url_repair: true, // a web finding dropped only for a missing URL gets one follow-up judge run to supply it
   soft_notes: true, // major doubts just under the confidence bar reach the assistant as a note at the next prompt
   soft_min_confidence: 0.5,
+  repeat_findings: false, // a finding already raised for this user message isn't raised again (the correction quoting it, a dispute)
 };
 const INTERRUPTING = new Set(['contradicted', 'assumed', 'misread_request']);
 
@@ -891,7 +892,7 @@ export function softNoteMessage(notes) {
  * The live-mode pipeline every hook shares: packet, judge, gate, and the URL repair run when a real web catch
  * was dropped only for a missing URL. Returns { g, meta } or { error, meta }. Never throws.
  */
-export function judgeReply({ cfg, runner, model, cwd, prompt, reply, steps = [], earlier = '', prior = '', note = '' }) {
+export function judgeReply({ cfg, runner, model, cwd, prompt, reply, steps = [], earlier = '', prior = '', note = '', raised = [] }) {
   const packet = buildPacket({ prompt, reply, trace: traceText(steps), cwd, web: cfg.web, earlier, prior }) + note;
   const res = runJudge({ runner, packet, model, cwd, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
   const meta = { ms: res.ms, cost_usd: res.cost_usd, turns: res.turns, model, runner, retried: res.retried || undefined };
@@ -908,7 +909,28 @@ export function judgeReply({ cfg, runner, model, cwd, prompt, reply, steps = [],
       meta.repair.recovered = g.counted.length - before;
     }
   }
+  if (!cfg.repeat_findings) g = withoutRaised(g, raised);
   return { g, meta };
+}
+
+/** The keys under which a verdict's interrupting findings are remembered for the rest of this user message. */
+export const raisedKeys = (g, before = []) => [...new Set([...(before || []), ...(g?.counted || []).map((c) => norm(c.quote))])].slice(-50);
+
+/**
+ * A finding the assistant was already interrupted for, under this same user message, doesn't interrupt again.
+ * The correction has to mention the wrong claim, and a reply that disputes the judge shows the user its evidence
+ * (SKILL.md): re-raising either is ping-pong, not a new catch. It stays in the log as dropped.
+ */
+export function withoutRaised(g, raised = []) {
+  const seen = new Set(raised || []);
+  if (!seen.size || !g?.counted?.length) return g;
+  const again = g.counted.filter((c) => seen.has(norm(c.quote)));
+  if (!again.length) return g;
+  const counted = g.counted.filter((c) => !seen.has(norm(c.quote)));
+  return {
+    ...g, counted, decision: counted.length ? 'HALLUCINATION' : 'PASS',
+    dropped: [...g.dropped, ...again.map((c) => ({ ...c, dropped_because: ['already raised for this user message'] }))],
+  };
 }
 
 /** The log line for a judged reply. */

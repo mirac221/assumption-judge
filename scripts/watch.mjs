@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  appendLog, clip, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, loadConfig, priorTraceText, readJSON, readStdin, readTranscript, reviewedReply, sessionFile, softNoteMessage, softNotes, turns, verdictRecord, writeJSON,
+  appendLog, clip, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, loadConfig, priorTraceText, raisedKeys, readJSON, readStdin, readTranscript, reviewedReply, sessionFile, softNoteMessage, softNotes, turns, verdictRecord, writeJSON,
 } from './lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -23,7 +23,7 @@ export async function main(mode, projArg) {
 
   if (mode === 'prompt') {
     const prompt = String(input.prompt ?? '');
-    const { soft_notes: notes, ...rest } = st;
+    const { soft_notes: notes, raised: _raised, ...rest } = st;
     writeJSON(sf, {
       ...rest,
       prompt,
@@ -63,7 +63,7 @@ export async function main(mode, projArg) {
   const runner = cfg.platform === 'claude-code' ? cfg.runner : 'claude';
 
   const { g, error, meta } = judgeReply({
-    cfg, runner, model, cwd: proj, prompt, reply, steps: turn.steps,
+    cfg, runner, model, cwd: proj, prompt, reply, steps: turn.steps, raised: st.raised,
     earlier: earlierText(all, cfg.context_turns), prior: priorTraceText(all, cfg.prior_turns),
   });
 
@@ -88,7 +88,7 @@ export async function main(mode, projArg) {
     // Notes always describe the newest judged reply: an interrupted reply's notes must not outlive its correction.
     const { soft_notes: _old, ...rest } = stNow;
     const keepNotes = g.decision !== 'HALLUCINATION' && notes.length;
-    writeJSON(sf, { ...rest, ...(keepNotes ? { soft_notes: notes } : {}), ...(g.decision === 'HALLUCINATION' ? { interrupts: (rest.interrupts || 0) + 1 } : {}) });
+    writeJSON(sf, { ...rest, ...(keepNotes ? { soft_notes: notes } : {}), ...(g.decision === 'HALLUCINATION' ? { interrupts: (rest.interrupts || 0) + 1, raised: raisedKeys(g, rest.raised) } : {}) });
   }
   if (g.decision !== 'HALLUCINATION') return;
   // A newer prompt keeps its own interrupt cap; the catch is still raised, marked as being about an older reply.

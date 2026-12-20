@@ -150,6 +150,7 @@ A finding only interrupts when all of these hold:
 - a `project_file` source names a file that exists in the project
 - a `knowledge`-only finding is `contradicted` at confidence 0.9 or higher
 - a time-sensitive claim (versions, models, prices, releases) is settled by a live source, never from memory
+- it wasn't already raised under this user message: your correction has to quote the wrong claim, and that isn't a new catch (`aj.mjs set repeat-findings on` raises repeats again)
 
 Everything else is logged in `.assumption-judge/log.jsonl` and never interrupts. `aj.mjs status` shows the counts and the last verdicts.
 

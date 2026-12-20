@@ -334,3 +334,50 @@ process.stdout.write(JSON.stringify({ type: 'result', structured_output: ${JSON.
   assert.match(fs.readFileSync(packets, 'utf8'), /<<<PRIOR\n[\s\S]*npm test[\s\S]*12 passing/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// ---------- a finding already raised for this user message isn't raised again ----------
+import { raisedKeys, withoutRaised } from '../scripts/lib.mjs';
+
+test('withoutRaised drops only findings already raised, and recomputes the decision', () => {
+  const c = (quote) => ({ quote, status: 'contradicted', severity: 'major', confidence: 0.9 });
+  const g = { decision: 'HALLUCINATION', counted: [c('port 8080'), c('Node 20 is the newest')], dropped: [] };
+  const raised = raisedKeys({ counted: [c('Port `8080`')] }); // same quote, different markdown
+  const once = withoutRaised(g, raised);
+  assert.equal(once.decision, 'HALLUCINATION');
+  assert.deepEqual(once.counted.map((x) => x.quote), ['Node 20 is the newest']);
+  assert.match(once.dropped[0].dropped_because[0], /already raised/);
+  assert.equal(withoutRaised({ ...g, counted: [c('port 8080')] }, raised).decision, 'PASS');
+  assert.equal(withoutRaised(g, []), g);
+});
+
+for (const repeat of [false, true]) {
+  test(`Claude Code: the correction that quotes the raised claim ${repeat ? 'is raised again with repeat_findings on' : 'is not raised again'}`, { skip: !posix }, async () => {
+    const dir = tmp();
+    const { saveConfig, sessionFile, writeJSON, readJSON, readLog } = await import('../scripts/lib.mjs');
+    saveConfig(dir, { enabled: true, repeat_findings: repeat });
+    const sf = sessionFile(dir, 's1');
+    writeJSON(sf, { prompt: 'which port?', prompt_at: 't0', interrupts: 1, raised: ['listens on port 8080'] });
+    const verdict = { claims: [{ quote: 'listens on port 8080', time_sensitive: false, status: 'contradicted', severity: 'major', confidence: 0.9,
+      source: 'transcript', url: '', evidence: 'RESULT shows 9090', correction: 'x' }], checked: 1, verdict: 'HALLUCINATION', summary: 's' };
+    const claude = fakeBin(dir, 'claude', `process.stdout.write(JSON.stringify({ type: 'result', structured_output: ${JSON.stringify(verdict)} }));`);
+    const r = spawnSync(process.execPath, [WATCH, 'stop', dir], {
+      encoding: 'utf8', env: { ...process.env, ASSUMPTION_JUDGE_CLAUDE: claude },
+      input: JSON.stringify({ session_id: 's1', last_assistant_message: 'I said the server listens on port 8080; that was wrong, it is 9090.' }),
+    });
+    assert.equal(r.status, repeat ? 2 : 0, r.stderr);
+    assert.equal(readLog(dir).at(-1).decision, repeat ? 'HALLUCINATION' : 'PASS');
+    assert.equal(readJSON(sf, {}).interrupts, repeat ? 2 : 1);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+test('a new user message starts with nothing raised', { skip: !posix }, async () => {
+  const dir = tmp();
+  const { saveConfig, sessionFile, writeJSON, readJSON } = await import('../scripts/lib.mjs');
+  saveConfig(dir, { enabled: true });
+  const sf = sessionFile(dir, 's1');
+  writeJSON(sf, { prompt: 'old', prompt_at: 't0', raised: ['listens on port 8080'] });
+  spawnSync(process.execPath, [WATCH, 'prompt', dir], { encoding: 'utf8', input: JSON.stringify({ session_id: 's1', prompt: 'new question' }) });
+  assert.equal(readJSON(sf, {}).raised, undefined);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

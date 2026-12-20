@@ -23,7 +23,8 @@ const HELP = `assumption-judge ${VERSION}
   aj.mjs off [--global]           Stop judging (disables or removes the hook entries).
   aj.mjs status [--global]        Settings and the last verdicts.
   aj.mjs set <key> <value> [--global]  model | runner | mode | max-interrupts | min-reply-chars | max-turns | timeout-s | web |
-        context-turns | prior-turns | judge-progress | url-repair | soft-notes | soft-min-confidence  (on/off for yes/no keys)
+        context-turns | prior-turns | judge-progress | url-repair | soft-notes | soft-min-confidence |
+        repeat-findings  (on/off for yes/no keys)
   aj.mjs check [--platform p] [--transcript auto|<file>] [--prompt-file f --reply-file f [--trace-file f]] [--model m]
         Judge one reply now, synchronously: the last finished reply of THIS app's current conversation.
         It never reads another app's transcripts; if it can't tell which app it runs in, it asks for --platform.

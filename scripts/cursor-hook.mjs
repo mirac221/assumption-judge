@@ -11,7 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  appendLog, clip, cursorTurns, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, priorTraceText, readJSON, readStdin, sessionFile, verdictRecord, workspaceScope, writeJSON,
+  appendLog, clip, cursorTurns, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, priorTraceText, raisedKeys, readJSON, readStdin, sessionFile, verdictRecord, workspaceScope, writeJSON,
 } from './lib.mjs';
 
 const MARK = '[assumption-judge]';
@@ -43,7 +43,7 @@ export async function main(mode = 'stop', scopeArg) {
     // Our own follow-up message comes back as a prompt. It isn't the user's words, and it keeps the interrupt count.
     if (!prompt.trimStart().startsWith(MARK)) {
       const history = [...(st.history || []), ...(st.prompt ? [{ prompt: st.prompt, reply: st.reply || '' }] : [])].slice(-6);
-      writeJSON(sf, { ...st, history, prompt, reply: '', prompt_at: new Date().toISOString(), interrupts: 0, skip_turn: isJudgeCommand(prompt) });
+      writeJSON(sf, { ...st, history, prompt, reply: '', prompt_at: new Date().toISOString(), interrupts: 0, raised: [], skip_turn: isJudgeCommand(prompt) });
     }
     return out({ continue: true });
   }
@@ -76,7 +76,7 @@ export async function main(mode = 'stop', scopeArg) {
   const earlier = all.length > 1 ? earlierText(all, cfg.context_turns) : earlierText([...(st.history || []), { prompt }], cfg.context_turns);
   const model = cfg.model === 'inherit' ? (input.model || 'inherit') : cfg.model;
   const { g, error, meta } = judgeReply({
-    cfg, runner: cfg.runner, model, cwd: scope.judgeCwd, prompt, reply, steps: turn.steps, earlier,
+    cfg, runner: cfg.runner, model, cwd: scope.judgeCwd, prompt, reply, steps: turn.steps, earlier, raised: st.raised,
     prior: priorTraceText(all, cfg.prior_turns), // empty when Cursor wrote no transcript
     note: (scope.ws ? '' : '\n\nNo project folder is open: judge project claims from the TRACE only, and facts from the web.')
       + (turn.steps.length ? '' : '\n\nNote: Cursor gave no tool trace for this turn, so a missing CALL is NOT evidence that the assistant did not do something. Judge claimed actions by checking the project files instead, or mark them unverifiable.'),
@@ -94,7 +94,7 @@ export async function main(mode = 'stop', scopeArg) {
 
   appendLog(stateRoot, { ...base, ...meta, ...verdictRecord(g), reply: clip(reply, 2000) });
   if (g.decision !== 'HALLUCINATION') return out({});
-  writeJSON(sf, { ...readJSON(sf, {}), interrupts: (st.interrupts || 0) + 1 });
+  writeJSON(sf, { ...readJSON(sf, {}), interrupts: (st.interrupts || 0) + 1, raised: raisedKeys(g, st.raised) });
   return out({ followup_message: interruptMessage(g, model) });
 }
 

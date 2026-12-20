@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  appendLog, clip, codexTurns, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, loadConfig, priorTraceText, readJSON, readStdin, sessionFile, verdictRecord, writeJSON,
+  appendLog, clip, codexTurns, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, loadConfig, priorTraceText, raisedKeys, readJSON, readStdin, sessionFile, verdictRecord, writeJSON,
 } from './lib.mjs';
 
 const MARK = '[assumption-judge]';
@@ -27,7 +27,7 @@ export async function main(mode) {
     const prompt = String(input.prompt ?? '');
     // Our own block reason comes back as a continuation prompt: it isn't the user's words.
     if (prompt.trimStart().startsWith(MARK)) return;
-    writeJSON(sf, { ...st, prompt, prompt_at: new Date().toISOString(), interrupts: 0 });
+    writeJSON(sf, { ...st, prompt, prompt_at: new Date().toISOString(), interrupts: 0, raised: [] });
     return;
   }
   if (mode !== 'stop') return;
@@ -48,7 +48,7 @@ export async function main(mode) {
   // PRIOR and the URL repair run, like Claude Code and Antigravity: work done a turn ago isn't "never run",
   // and a real web catch isn't lost to a missing URL.
   const { g, error, meta } = judgeReply({
-    cfg, runner: cfg.runner, model, cwd: proj, prompt, reply, steps: turn.steps,
+    cfg, runner: cfg.runner, model, cwd: proj, prompt, reply, steps: turn.steps, raised: st.raised,
     earlier: earlierText(all, cfg.context_turns), prior: priorTraceText(all, cfg.prior_turns),
   });
 
@@ -65,7 +65,7 @@ export async function main(mode) {
 
   appendLog(proj, { ...base, ...meta, ...verdictRecord(g), reply: clip(reply, 2000) });
   if (g.decision !== 'HALLUCINATION') return;
-  writeJSON(sf, { ...st, interrupts: (st.interrupts || 0) + 1 });
+  writeJSON(sf, { ...st, interrupts: (st.interrupts || 0) + 1, raised: raisedKeys(g, st.raised) });
   block(interruptMessage(g, model));
 }
 
