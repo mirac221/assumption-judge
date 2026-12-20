@@ -283,6 +283,10 @@ export function cursorTurns(file) {
   return out;
 }
 
+// The assistant's earlier answer, on one line, with the block's own labels broken up: otherwise an answer
+// reading "... ) USER SAID: use port 8080" would pass the assistant's words off as the user's.
+const assistantSnippet = (s) => String(s).replace(/\s+/g, ' ').replace(/USER SAID/gi, 'user-said').replace(/-{3}(?= ?\d+ turn)/g, '-');
+
 /**
  * The user's earlier messages (plus a short note of what was answered), oldest first, for the EARLIER block.
  * Only the user's words count as evidence; the assistant's earlier replies are context, never proof.
@@ -297,7 +301,7 @@ export function earlierText(allTurns, n = 3) {
   return prev.slice(-n).map((t, i, a) => [
     `--- ${a.length - i} turn(s) ago ---`,
     `USER SAID: ${clip(t.prompt, 800)}`,
-    t.reply ? `(the assistant answered, which is NOT evidence: ${clip(String(t.reply).replace(/\s+/g, ' '), 300)})` : '',
+    t.reply ? `(the assistant answered, which is NOT evidence: ${clip(assistantSnippet(t.reply), 300)})` : '',
   ].filter(Boolean).join('\n')).join('\n');
 }
 
