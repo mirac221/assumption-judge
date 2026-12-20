@@ -294,7 +294,10 @@ export function earlierText(allTurns, n = 3) {
 export const isManagementTurn = (steps = []) => steps.some((s) => /^CALL\b/.test(s) && /\baj\.mjs\b/.test(s));
 
 // Matches /assumption-judge, /assumption-judge:assumption-judge, $assumption-judge, @assumption-judge, "use assumption-judge".
-export const isJudgeCommand = (text) => /(^|[\s>])[/$@]?assumption-judge(:assumption-judge)?\b/.test(String(text).slice(0, 300));
+// A plain mention ("why did assumption-judge flag that?", "fix the assumption-judge tests") is a normal turn and gets
+// judged; a turn that actually runs aj.mjs is caught by isManagementTurn.
+export const isJudgeCommand = (text) =>
+  /(^|[\s>(])[/$@]assumption-judge(:assumption-judge)?\b|\buse (the )?assumption-judge\b/i.test(String(text).slice(0, 300));
 
 /**
  * The turn's tool calls and results, fitted into budget. A long turn used to lose its whole middle, so the judge

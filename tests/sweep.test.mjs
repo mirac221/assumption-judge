@@ -94,3 +94,18 @@ test('cited paths: drive letters and backslashes, still no URLs', () => {
   assert.deepEqual(citedPaths('C:\\proj\\config\\app.toml:3 and src\\server.js, https://a.example/b.html').sort(),
     ['C:/proj/config/app.toml', 'src/server.js']);
 });
+
+// ---------- which turns are the skill's own ----------
+import { isJudgeCommand } from '../scripts/lib.mjs';
+
+test('only an invocation skips a turn, not a mention of the skill', () => {
+  for (const t of ['/assumption-judge', '/assumption-judge off', '/assumption-judge:assumption-judge status', '$assumption-judge on',
+    '@assumption-judge check', 'please use assumption-judge', 'Use the assumption-judge on this',
+    '<command-message>x</command-message>\n<command-name>/assumption-judge</command-name>']) {
+    assert.equal(isJudgeCommand(t), true, t);
+  }
+  for (const t of ['why did assumption-judge flag my last reply?', 'fix the failing assumption-judge tests',
+    'open ~/.claude/skills/assumption-judge/SKILL.md', 'cd /home/me/assumption-judge && npm test']) {
+    assert.equal(isJudgeCommand(t), false, t);
+  }
+});
