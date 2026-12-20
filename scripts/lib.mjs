@@ -107,16 +107,27 @@ const blocks = (e) => {
 // Harness-injected blocks that ride along in user entries but aren't the user's words.
 const INJECTED = /<(system-reminder|local-command-stdout|local-command-stderr|local-command-caveat|task-notification)>[\s\S]*?<\/\1>/g;
 
+// Not the user typing: Claude Code's "[Request interrupted by user]" marker.
+const INTERRUPT_MARK = /^\[Request interrupted by user[^\]]*\]$/;
+
 function userText(e) {
-  if (e.type !== 'user' || e.isMeta || e.isSidechain) return null;
+  // A compaction summary rides in as a user entry, but the model wrote it: it must never count as the user's words.
+  if (e.type !== 'user' || e.isMeta || e.isSidechain || e.isCompactSummary || e.isVisibleInTranscriptOnly) return null;
   const b = blocks(e);
   if (!b.length || b.some((x) => x.type === 'tool_result')) return null;
   const text = b.filter((x) => x.type === 'text').map((x) => x.text.replace(INJECTED, '')).join('\n').trim();
-  return text || null;
+  return text && !INTERRUPT_MARK.test(text) ? text : null;
 }
 
 const resultText = (b) => (typeof b.content === 'string' ? b.content
   : Array.isArray(b.content) ? b.content.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '');
+
+// One format for every app's trace. Lines after the first are indented, so a tool result that contains
+// "CALL Bash ..." or "RESULT 12 passed" on a line of its own (a log, a file, a web page) can't pose as a step.
+// Results keep their start and their end: exit codes and totals sit at the end.
+const indent = (s) => s.replace(/\r?\n/g, '\n  ');
+const callStep = (name, input) => indent(`CALL ${name} ${clip(typeof input === 'string' ? input : JSON.stringify(input ?? {}), 400)}`);
+const resultStep = (label, text) => indent(`RESULT${label} ${clipMid(text, 700)}`);
 
 /**
  * Splits a transcript into turns: { prompt, reply, texts[], steps[], model }.
@@ -136,13 +147,13 @@ export function turns(entries) {
     if (!cur) continue;
     for (const b of blocks(e)) {
       if (e.type === 'assistant' && b.type === 'tool_use') {
-        cur.steps.push(`CALL ${b.name} ${clip(JSON.stringify(b.input ?? {}), 400)}`);
+        cur.steps.push(callStep(b.name, b.input));
         cur.reply = '';
       } else if (e.type === 'assistant' && b.type === 'text' && b.text.trim()) {
         cur.reply = cur.reply ? `${cur.reply}\n${b.text}` : b.text;
         cur.texts.push(b.text.trim());
       } else if (b.type === 'tool_result') {
-        cur.steps.push(`RESULT${b.is_error ? ' (error)' : ''} ${clipMid(resultText(b), 700)}`);
+        cur.steps.push(resultStep(b.is_error ? ' (error)' : '', resultText(b)));
       }
     }
     if (e.type === 'assistant' && e.message?.model) cur.model = e.message.model;
@@ -166,11 +177,11 @@ export function agyTurns(file) {
     if (s.type === 'PLANNER_RESPONSE') {
       if (s.content && String(s.content).trim()) cur.reply = cur.reply ? `${cur.reply}\n${s.content}` : String(s.content);
       for (const t of s.tool_calls || []) {
-        cur.steps.push(`CALL ${t.name} ${clip(JSON.stringify(t.args ?? {}), 400)}`);
+        cur.steps.push(callStep(t.name, t.args));
         cur.reply = '';
       }
     } else if (s.content && s.type !== 'USER_INPUT') {
-      cur.steps.push(`RESULT ${s.type}${s.status && s.status !== 'DONE' ? ` (${s.status})` : ''} ${clip(s.content, 700)}`);
+      cur.steps.push(resultStep(` ${s.type}${s.status && s.status !== 'DONE' ? ` (${s.status})` : ''}`, String(s.content)));
     }
   }
   return out;
@@ -230,11 +241,11 @@ export function codexTurns(file) {
       const t = text(p.content);
       if (t.trim()) cur.reply = cur.reply ? `${cur.reply}\n${t}` : t;
     } else if (/call$/.test(p.type || '')) {
-      cur.steps.push(`CALL ${p.name || p.type} ${clip(typeof p.arguments === 'string' ? p.arguments : JSON.stringify(p.arguments ?? p.input ?? p.action ?? {}), 400)}`);
+      cur.steps.push(callStep(p.name || p.type, p.arguments ?? p.input ?? p.action));
       cur.reply = '';
     } else if (/output$/.test(p.type || '')) {
       const o = typeof p.output === 'string' ? p.output : JSON.stringify(p.output ?? '');
-      cur.steps.push(`RESULT ${clip(o, 700)}`);
+      cur.steps.push(resultStep('', o));
     }
   }
   return out;
@@ -264,8 +275,8 @@ export function cursorTurns(file) {
     }
     if (!cur) continue;
     for (const b of list) {
-      if (b?.type === 'tool_use') { cur.steps.push(`CALL ${b.name} ${clip(JSON.stringify(b.input ?? {}), 400)}`); cur.reply = ''; }
-      else if (b?.type === 'tool_result') cur.steps.push(`RESULT${b.is_error ? ' (error)' : ''} ${clip(resultText(b), 700)}`);
+      if (b?.type === 'tool_use') { cur.steps.push(callStep(b.name, b.input)); cur.reply = ''; }
+      else if (b?.type === 'tool_result') cur.steps.push(resultStep(b.is_error ? ' (error)' : '', resultText(b)));
       else if (role === 'assistant' && b?.type === 'text' && String(b.text || '').trim()) cur.reply = cur.reply ? `${cur.reply}\n${b.text}` : String(b.text);
     }
   }
