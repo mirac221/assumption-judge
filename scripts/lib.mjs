@@ -707,10 +707,6 @@ function runClaudeJudge({ packet, model, cwd, web = true, maxTurns = 25, timeout
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFKC')
   .replace(/[`*_~"'“”‘’«»]/g, '').replace(/\s+/g, ' ').trim();
 
-/**
- * The gate decides, not the judge. A claim only interrupts when it is major, confident,
- * quoted verbatim from the reply, and backed by evidence that matches its source.
- */
 // Paths a judge cites as evidence ("config/app.toml line 3", "src/server.js:12"). A file name needs an extension
 // or a folder, so ordinary words don't count; a few well-known bare names do.
 const BARE_FILES = /^(Dockerfile|Makefile|Procfile|Gemfile|Rakefile|Justfile|LICENSE|README|CODEOWNERS)$/;
@@ -740,6 +736,10 @@ function citesRealFile(evidence, cwd) {
   });
 }
 
+/**
+ * The gate decides, not the judge. A claim only interrupts when it is major, confident,
+ * quoted verbatim from the reply, and backed by evidence that matches its source.
+ */
 export function gate(verdict, { reply, prompt, cwd }) {
   if (!verdict || typeof verdict !== 'object' || !Array.isArray(verdict.claims)) {
     return { decision: 'JUDGE_ERROR', counted: [], dropped: [], summary: 'no valid verdict JSON' };
