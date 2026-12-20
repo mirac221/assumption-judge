@@ -662,10 +662,12 @@ const norm = (s) => String(s ?? '').toLowerCase().normalize('NFKC')
 // Paths a judge cites as evidence ("config/app.toml line 3", "src/server.js:12"). A file name needs an extension
 // or a folder, so ordinary words don't count; a few well-known bare names do.
 const BARE_FILES = /^(Dockerfile|Makefile|Procfile|Gemfile|Rakefile|Justfile|LICENSE|README|CODEOWNERS)$/;
+// A path may be Windows-style (config\app.toml, C:\proj\config\app.toml) or absolute: the judge's Read tool
+// takes absolute paths, so that's often how it cites a file. Backslashes become slashes here.
 export function citedPaths(evidence) {
   const out = new Set();
-  for (const m of String(evidence ?? '').matchAll(/[A-Za-z0-9_@~.\/-]+/g)) {
-    let t = m[0].replace(/^[.,;:]+|[.,;:]+$/g, '').replace(/:\d+(?::\d+)?$/, '');
+  for (const m of String(evidence ?? '').matchAll(/(?:\b[A-Za-z]:[\\/])?[A-Za-z0-9_@~.\/\\-]+/g)) {
+    let t = m[0].replace(/\\/g, '/').replace(/^[.,;:]+|[.,;:]+$/g, '').replace(/:\d+(?::\d+)?$/, '');
     if (!t || /^https?:/.test(t) || t.includes('//')) continue;
     const base = t.split('/').pop();
     if (/\.[A-Za-z0-9]{1,10}$/.test(base) && !/^v?\d+(\.\d+)+$/.test(t)) out.add(t);
@@ -677,9 +679,12 @@ export function citedPaths(evidence) {
 
 function citesRealFile(evidence, cwd) {
   const root = path.resolve(cwd);
+  const win = process.platform === 'win32';
+  const inside = (p) => { const a = win ? p.toLowerCase() : p, r = win ? root.toLowerCase() : root; return a === r || a.startsWith(r + path.sep); };
   return citedPaths(evidence).some((t) => {
-    const p = path.resolve(root, t.replace(/^\//, ''));
-    return (p === root || p.startsWith(root + path.sep)) && fs.existsSync(p);
+    // An absolute path counts when it lies inside the project; "/config/app.toml" is read as project-relative too.
+    const tries = [/^[A-Za-z]:\//.test(t) || path.isAbsolute(t) ? path.resolve(t) : null, path.resolve(root, t.replace(/^\/+/, ''))];
+    return tries.some((p) => p && inside(p) && fs.existsSync(p));
   });
 }
 

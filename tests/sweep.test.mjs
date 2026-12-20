@@ -67,3 +67,30 @@ test('check validates the model against the runner it will use, not the saved on
   assert.match(r.stdout, /PASS/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// ---------- the gate and evidence paths ----------
+import { citedPaths, gate } from '../scripts/lib.mjs';
+
+test('file evidence counts when the judge cites an absolute path or a Windows-style path', () => {
+  const root = tmp('aj-cwd-');
+  fs.mkdirSync(path.join(root, 'config'));
+  fs.writeFileSync(path.join(root, 'config', 'app.toml'), 'port = 9090\n');
+  const reply = 'The server listens on port 8080.';
+  const g = (evidence) => gate({ claims: [{
+    quote: 'listens on port 8080', time_sensitive: false, status: 'contradicted', severity: 'major', confidence: 0.9,
+    source: 'project_file', url: '', evidence, correction: 'It is 9090.',
+  }] }, { reply, prompt: 'which port?', cwd: root }).decision;
+  assert.equal(g(`${path.join(root, 'config', 'app.toml')}:1 sets port = 9090`), 'HALLUCINATION'); // the Read tool's absolute path
+  assert.equal(g('config\\app.toml line 1: port = 9090'), 'HALLUCINATION'); // a judge on Windows
+  assert.equal(g('/config/app.toml line 1: port = 9090'), 'HALLUCINATION');
+  const outside = tmp('aj-out-');
+  fs.writeFileSync(path.join(outside, 'app.toml'), 'port = 9090\n');
+  assert.equal(g(`${path.join(outside, 'app.toml')} says 9090`), 'PASS'); // real, but not in this project
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(outside, { recursive: true, force: true });
+});
+
+test('cited paths: drive letters and backslashes, still no URLs', () => {
+  assert.deepEqual(citedPaths('C:\\proj\\config\\app.toml:3 and src\\server.js, https://a.example/b.html').sort(),
+    ['C:/proj/config/app.toml', 'src/server.js']);
+});
