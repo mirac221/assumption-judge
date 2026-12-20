@@ -9,36 +9,19 @@
 //             HALLUCINATION verdict as a system message before the next model call, i.e. at the start
 //             of your next message.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  agyTurns, appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, mergeRepair, repairTimeout,
-  priorTraceText, readJSON, readStdin, repairPacket, runJudge, sessionFile, stateDir, traceText, urlRepairCandidates, writeJSON,
+  agyTurns, appendLog, buildPacket, clip, earlierText, gate, interruptMessage, isJudgeCommand, isManagementTurn, mergeRepair, priorTraceText, readJSON, readStdin, repairPacket, repairTimeout, runJudge, sessionFile, stateDir, traceText, urlRepairCandidates, workspaceScope, writeJSON,
 } from './lib.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const out = (obj) => process.stdout.write(JSON.stringify(obj ?? {}));
 
-/**
- * Where config and state live, and where the judge runs.
- * A workspace with its own .assumption-judge/config.json uses that. Otherwise the global scope
- * (~/.assumption-judge/) applies, and with no workspace the judge gets an empty private folder,
- * so it never sees (or lists) anything from your home directory.
- */
-export function resolveScope(input) {
-  const ws = (input.workspacePaths || []).find((p) => p && fs.existsSync(p)) || null;
-  const own = ws && fs.existsSync(path.join(stateDir(ws), 'config.json'));
-  const stateRoot = own ? ws : os.homedir();
-  let judgeCwd = ws;
-  if (!judgeCwd) {
-    judgeCwd = path.join(stateDir(os.homedir()), 'no-workspace');
-    fs.mkdirSync(judgeCwd, { recursive: true });
-  }
-  return { ws, stateRoot, judgeCwd, cfg: loadConfig(stateRoot) };
-}
+/** Where config and state live, and where the judge runs: see workspaceScope in lib.mjs. */
+export const resolveScope = (input) => workspaceScope(input.workspacePaths);
 
 function judgeTurn({ input, scope, prompt, answer, steps, earlier = '', prior = '' }) {
   const { cfg, stateRoot, judgeCwd, ws } = scope;

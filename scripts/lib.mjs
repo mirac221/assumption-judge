@@ -50,6 +50,32 @@ export function ensureStateDir(proj) {
   return dir;
 }
 
+// Cursor may hand Windows roots over as "file:///c:/..." URIs or "/c:/Users/..." paths; turn them into real paths.
+// Only a URI is percent-decoded: a plain folder may have a % in its name, and decoding it could throw.
+export function fixRoot(p) {
+  let s = String(p || '');
+  if (s.startsWith('file://')) { try { s = decodeURIComponent(new URL(s).pathname); } catch {} }
+  if (/^\/[a-zA-Z]:[\\/]/.test(s)) s = s.slice(1);
+  return s;
+}
+
+/**
+ * Where config and state live, and where the judge runs, for apps with a global hook (Antigravity, Cursor).
+ * A workspace with its own .assumption-judge/config.json uses that. Otherwise the global scope (~/.assumption-judge/)
+ * applies, and with no workspace the judge gets an empty private folder, so it never sees (or lists) your home folder.
+ */
+export function workspaceScope(roots) {
+  const ws = (roots || []).map(fixRoot).find((p) => p && fs.existsSync(p)) || null;
+  const own = ws && fs.existsSync(path.join(stateDir(ws), 'config.json'));
+  const stateRoot = own ? ws : os.homedir();
+  let judgeCwd = ws;
+  if (!judgeCwd) {
+    judgeCwd = path.join(stateDir(os.homedir()), 'no-workspace');
+    fs.mkdirSync(judgeCwd, { recursive: true });
+  }
+  return { ws, stateRoot, judgeCwd, cfg: loadConfig(stateRoot) };
+}
+
 export const loadConfig = (proj) => ({ ...DEFAULTS, ...readJSON(path.join(stateDir(proj), 'config.json'), {}) });
 
 /** Saves only what differs from DEFAULTS, so a later version's defaults aren't frozen into old configs. */
@@ -187,8 +213,6 @@ export function agyTurns(file) {
   return out;
 }
 
-export const agyTurn = (file) => agyTurns(file).at(-1) || { prompt: '', reply: '', steps: [] };
-
 // The Antigravity app, CLI and IDE each keep conversations under their own folder.
 const AGY_ROOTS = ['antigravity', 'antigravity-cli', 'antigravity-ide'];
 const JUDGE_PACKET_START = /^#?\s*You are the assumption judge/;
@@ -250,8 +274,6 @@ export function codexTurns(file) {
   }
   return out;
 }
-
-export const codexTurn = (file) => codexTurns(file).at(-1) || { prompt: '', reply: '', steps: [], model: '' };
 
 /**
  * Cursor agent transcript (~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl) -> every turn.
@@ -461,6 +483,12 @@ function parseVerdict(text) {
   return null;
 }
 
+// ASSUMPTION_JUDGE_DEBUG=1 keeps the last judge run's command and raw output in .assumption-judge/last-judge.json.
+function debugDump(cwd, record) {
+  if (!process.env.ASSUMPTION_JUDGE_DEBUG) return;
+  try { ensureStateDir(cwd); fs.writeFileSync(path.join(stateDir(cwd), 'last-judge.json'), JSON.stringify(record, null, 1)); } catch {}
+}
+
 export const agyBin = () => process.env.ASSUMPTION_JUDGE_AGY || 'agy';
 // The Cursor CLI installs as "agent" (older builds: "cursor-agent").
 let cursorBinCache = null;
@@ -504,9 +532,7 @@ function runCursorJudge({ packet, model, cwd, timeoutS = 540 }) {
   });
   const ms = Date.now() - started;
   try { fs.rmSync(packetPath, { force: true }); } catch {}
-  if (process.env.ASSUMPTION_JUDGE_DEBUG) {
-    try { fs.writeFileSync(path.join(stateDir(cwd), 'last-judge.json'), JSON.stringify({ bin, args, stdout: run.stdout, stderr: run.stderr, status: run.status }, null, 1)); } catch {}
-  }
+  debugDump(cwd, { bin, args, stdout: run.stdout, stderr: run.stderr, status: run.status });
   if (run.error) return { ok: false, ms, error: run.error.code === 'ENOENT' ? 'Cursor CLI not found (install it from https://cursor.com/install, or set ASSUMPTION_JUDGE_CURSOR to its path)' : run.error.message };
   let out = null;
   try { out = JSON.parse(run.stdout); } catch {}
@@ -542,9 +568,7 @@ function runCodexJudge({ packet, model, cwd, web = true, timeoutS = 540 }) {
   let text = '';
   try { text = fs.readFileSync(outFile, 'utf8'); } catch {}
   try { fs.rmSync(outFile, { force: true }); } catch {}
-  if (process.env.ASSUMPTION_JUDGE_DEBUG) {
-    try { fs.writeFileSync(path.join(stateDir(cwd), 'last-judge.json'), JSON.stringify({ bin: codexBin(), args, out: text, stdout: run.stdout, stderr: run.stderr, status: run.status }, null, 1)); } catch {}
-  }
+  debugDump(cwd, { bin: codexBin(), args, out: text, stdout: run.stdout, stderr: run.stderr, status: run.status });
   if (run.error) return { ok: false, ms, error: run.error.code === 'ENOENT' ? 'codex CLI not found (set ASSUMPTION_JUDGE_CODEX to its path, or use --runner claude)' : run.error.message };
   const verdict = parseVerdict(text);
   const meta = { ms, judge_model: model || 'default', runner: 'codex' };
@@ -609,9 +633,7 @@ function runAgyJudgeOnce({ packet, model, cwd, timeoutS = 540, retry = false, de
   });
   const ms = Date.now() - started;
   if (packetPath) { try { fs.rmSync(packetPath, { force: true }); } catch {} }
-  if (process.env.ASSUMPTION_JUDGE_DEBUG) {
-    try { fs.writeFileSync(path.join(stateDir(cwd), 'last-judge.json'), JSON.stringify({ bin: agyBin(), args, stdout: run.stdout, stderr: run.stderr, status: run.status }, null, 1)); } catch {}
-  }
+  debugDump(cwd, { bin: agyBin(), args, stdout: run.stdout, stderr: run.stderr, status: run.status });
   if (run.error) return { ok: false, ms, error: run.error.code === 'ENOENT' ? 'agy CLI not found (set ASSUMPTION_JUDGE_AGY to its path)' : run.error.message };
   let out = null;
   try { out = JSON.parse(run.stdout); } catch {}
@@ -661,9 +683,7 @@ function runClaudeJudge({ packet, model, cwd, web = true, maxTurns = 25, timeout
     env: { ...process.env, ASSUMPTION_JUDGE_CHILD: '1' },
   });
   const ms = Date.now() - started;
-  if (process.env.ASSUMPTION_JUDGE_DEBUG) {
-    try { fs.writeFileSync(path.join(stateDir(cwd), 'last-judge.json'), JSON.stringify({ bin: claudeBin(), args, stdout: run.stdout, stderr: run.stderr, status: run.status }, null, 1)); } catch {}
-  }
+  debugDump(cwd, { bin: claudeBin(), args, stdout: run.stdout, stderr: run.stderr, status: run.status });
   if (run.error) {
     return { ok: false, ms, error: run.error.code === 'ENOENT' ? 'claude CLI not found (set ASSUMPTION_JUDGE_CLAUDE to its path)' : run.error.message };
   }
@@ -776,13 +796,15 @@ export function gate(verdict, { reply, prompt, cwd }) {
 const NO_URL = 'web source without a URL';
 const LOW_CONF = /^confidence .* < 0\.7$/;
 const isProblem = (c) => INTERRUPTING.has(c?.status) && c?.severity === 'major';
+// Would have interrupted, but for the missing URL alone.
+const onlyMissingUrl = (c) => isProblem(c) && c.dropped_because?.length === 1 && c.dropped_because[0] === NO_URL;
 
 /**
  * Findings that would have interrupted but for a missing URL: real catches lost to a formatting slip
  * (in one week of logs, 4 major web findings at confidence 0.75 to 0.9 went this way).
  */
 export function urlRepairCandidates(g) {
-  return (g?.dropped || []).filter((c) => isProblem(c) && c.dropped_because?.length === 1 && c.dropped_because[0] === NO_URL);
+  return (g?.dropped || []).filter(onlyMissingUrl);
 }
 
 /** Seconds the repair run may take: what's left of the Stop hook's 600 s after the first run, or 0 to skip it. */
@@ -825,14 +847,13 @@ export function repairPacket({ candidates, reply, prompt, web }) {
 /** Merges a repair run's gated result into the original one: repaired findings move from dropped to counted. */
 export function mergeRepair(g, repaired) {
   // Only findings that were sent for repair can come back: a new claim the repair run raised on its own skipped the full judge.
-  const asked = new Set((g.dropped || []).filter((c) => isProblem(c) && c.dropped_because?.length === 1 && c.dropped_because[0] === NO_URL).map((c) => norm(c.quote)));
+  const asked = new Set(urlRepairCandidates(g).map((c) => norm(c.quote)));
   const fixed = (repaired?.counted || []).filter((c) => c.source === 'web' && asked.has(norm(c.quote)));
   const keys = new Set(fixed.map((c) => norm(c.quote)));
   // A finding the repair run couldn't back with a page is marked, so it doesn't come back later as a soft note either.
   const dropped = g.dropped
-    .filter((c) => !(keys.has(norm(c.quote)) && c.dropped_because?.[0] === NO_URL))
-    .map((c) => (isProblem(c) && c.dropped_because?.length === 1 && c.dropped_because[0] === NO_URL
-      ? { ...c, dropped_because: [...c.dropped_because, 'url repair found no page'] } : c));
+    .filter((c) => !(keys.has(norm(c.quote)) && onlyMissingUrl(c)))
+    .map((c) => (onlyMissingUrl(c) ? { ...c, dropped_because: [...c.dropped_because, 'url repair found no page'] } : c));
   if (!fixed.length) return { ...g, dropped };
   const counted = [...g.counted, ...fixed.map((c, i) => ({ ...c, id: `R${i + 1}`, repaired: true }))];
   return { ...g, counted, dropped, decision: 'HALLUCINATION' };

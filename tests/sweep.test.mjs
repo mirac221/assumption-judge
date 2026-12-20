@@ -246,3 +246,15 @@ for (const [label, conf] of [['a soft note', 0.6], ['an interrupt', 0.95]]) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 }
+
+// ---------- workspace scope (Antigravity, Cursor) ----------
+import { fixRoot, workspaceScope } from '../scripts/lib.mjs';
+
+test('workspace roots: file URIs and /c:/ paths are fixed, and a % in a folder name does not crash the hook', () => {
+  assert.equal(fixRoot('/c:/Users/me/proj'), 'c:/Users/me/proj');
+  assert.equal(fixRoot('file:///home/me/my%20proj'), '/home/me/my proj');
+  assert.equal(fixRoot('/home/me/100%'), '/home/me/100%'); // decodeURIComponent threw URIError here
+  const dir = tmp('aj-100%-');
+  assert.equal(workspaceScope(['/nonexistent/x', dir]).ws, dir);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

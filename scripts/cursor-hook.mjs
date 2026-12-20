@@ -7,41 +7,18 @@
 //                                            message, so the agent corrects itself before you act on it.
 // Built from Cursor's hooks docs (cursor.com/docs/hooks); input fields used: prompt, text, status,
 // loop_count, conversation_id, generation_id, model, workspace_roots, transcript_path.
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  appendLog, buildPacket, clip, cursorTurns, earlierText, gate, interruptMessage, isJudgeCommand, isManagementTurn,
-  loadConfig, readJSON, readStdin, runJudge, sessionFile, stateDir, traceText, writeJSON,
+  appendLog, buildPacket, clip, cursorTurns, earlierText, gate, interruptMessage, isJudgeCommand, isManagementTurn, readJSON, readStdin, runJudge, sessionFile, traceText, workspaceScope, writeJSON,
 } from './lib.mjs';
 
 const MARK = '[assumption-judge]';
 const out = (obj) => process.stdout.write(JSON.stringify(obj ?? {}));
 
-// Cursor may hand Windows roots over as "/c:/Users/..." URIs; turn them into real paths.
-const fixRoot = (p) => {
-  let s = String(p || '');
-  if (s.startsWith('file://')) { try { s = new URL(s).pathname; } catch {} }
-  s = decodeURIComponent(s);
-  if (/^\/[a-zA-Z]:[\\/]/.test(s)) s = s.slice(1);
-  return s;
-};
-
 /** Same scope rules as Antigravity: a workspace with its own config wins, otherwise ~/.assumption-judge/. */
-function resolveScope(input) {
-  const roots = [...(input.workspace_roots || []), process.env.CURSOR_PROJECT_DIR].map(fixRoot).filter(Boolean);
-  const ws = roots.find((p) => fs.existsSync(p)) || null;
-  const own = ws && fs.existsSync(path.join(stateDir(ws), 'config.json'));
-  const stateRoot = own ? ws : os.homedir();
-  let judgeCwd = ws;
-  if (!judgeCwd) {
-    judgeCwd = path.join(stateDir(os.homedir()), 'no-workspace');
-    fs.mkdirSync(judgeCwd, { recursive: true });
-  }
-  return { ws, stateRoot, judgeCwd, cfg: loadConfig(stateRoot) };
-}
+const resolveScope = (input) => workspaceScope([...(input.workspace_roots || []), process.env.CURSOR_PROJECT_DIR]);
 
 // A workspace that has its own entry wins; the global hook stands down so nothing runs twice.
 function workspaceHasOwnHook(ws) {
