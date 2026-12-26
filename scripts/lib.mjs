@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const VERSION = '0.7.0'; // keep in step with SKILL.md metadata and .claude-plugin/plugin.json (a test checks)
+export const VERSION = '0.8.0'; // keep in step with SKILL.md metadata and .claude-plugin/plugin.json (a test checks)
 export const MODELS = ['sonnet', 'opus', 'haiku', 'fable', 'inherit'];
 export const DEFAULTS = {
   enabled: false,
@@ -471,6 +471,32 @@ export function buildPacket({ prompt, reply, trace, cwd, web, earlier = '', prio
 
 // ---------- judge ----------
 
+/**
+ * What to start for a CLI name or path: [program, leading args]. On Windows an npm-installed CLI is a .cmd shim, and
+ * Node can't start one without a shell (ENOENT by name, EINVAL by path), while a shell would mangle the packet.
+ * So this runs what the shim points to. A path to a .js file works too, on every system.
+ */
+export function resolveCli(bin, dirs = (process.env.PATH || '').split(path.delimiter)) {
+  if (/\.[cm]?js$/i.test(bin)) return [process.execPath, [bin]];
+  if (process.platform !== 'win32') return [bin, []];
+  let shim = /\.(?:cmd|bat)$/i.test(bin) ? bin : null;
+  if (!shim && !/[\\/]/.test(bin)) {
+    for (const d of dirs.filter(Boolean)) {
+      if (fs.existsSync(path.join(d, `${bin}.exe`))) break; // a real program: Node finds it by itself
+      if (fs.existsSync(path.join(d, `${bin}.cmd`))) { shim = path.join(d, `${bin}.cmd`); break; }
+    }
+  }
+  if (!shim) return [bin, []];
+  let text = '';
+  try { text = fs.readFileSync(shim, 'utf8'); } catch {}
+  const target = [...text.matchAll(/"%(?:~dp0|dp0%)\\?([^"]+\.(?:[cm]?js|exe))"/gi)].map((m) => m[1]).filter((t) => !/^node\.exe$/i.test(t)).at(-1);
+  if (!target) return [bin, []];
+  const file = path.join(path.dirname(shim), target);
+  return /\.exe$/i.test(file) ? [file, []] : [process.execPath, [file]];
+}
+const runCli = (bin, args, opts) => { const [file, pre] = resolveCli(bin); return spawnSync(file, [...pre, ...args], { encoding: 'utf8', windowsHide: true, ...opts }); };
+export const cliVersion = (bin) => runCli(bin, ['--version'], { timeout: 20000 });
+
 export function claudeBin() {
   const c = [process.env.ASSUMPTION_JUDGE_CLAUDE, process.env.CLAUDE_CODE_EXECPATH].filter(Boolean).find((p) => fs.existsSync(p));
   return c || 'claude';
@@ -561,7 +587,7 @@ function runCodexJudge({ packet, model, cwd, web = true, timeoutS = 540 }) {
     '-', // the packet comes in on stdin
   ];
   const started = Date.now();
-  const run = spawnSync(codexBin(), args, {
+  const run = runCli(codexBin(), args, {
     cwd, input: `${packet}\n\nReply with the verdict JSON only, matching the schema in the brief.\n`, encoding: 'utf8',
     maxBuffer: 1 << 28, timeout: timeoutS * 1000, windowsHide: true,
     env: { ...process.env, ASSUMPTION_JUDGE_CHILD: '1' },
@@ -629,7 +655,7 @@ function runAgyJudgeOnce({ packet, model, cwd, timeoutS = 540, retry = false, de
     '--print-timeout', `${timeoutS}s`,
   ];
   const started = Date.now();
-  const run = spawnSync(agyBin(), args, {
+  const run = runCli(agyBin(), args, {
     cwd, encoding: 'utf8', maxBuffer: 1 << 28, timeout: (timeoutS + 30) * 1000, windowsHide: true,
     env: { ...process.env, ASSUMPTION_JUDGE_CHILD: '1' },
   });
@@ -650,7 +676,7 @@ function runAgyJudgeOnce({ packet, model, cwd, timeoutS = 540, retry = false, de
   // The judge sometimes ends with a prose verdict instead of JSON. Ask once more, in the same conversation.
   const fixS = Math.min(120, Math.floor((deadline - Date.now()) / 1000) - 30); // fits in what's left of the hook
   if (!verdict && out.status === 'SUCCESS' && out.conversation_id && !retry && fixS >= 20) {
-    const fix = spawnSync(agyBin(), ['-p', 'Output ONLY the verdict JSON for your review now, matching the schema exactly. No prose, no code fences.', '--conversation', out.conversation_id,
+    const fix = runCli(agyBin(), ['-p', 'Output ONLY the verdict JSON for your review now, matching the schema exactly. No prose, no code fences.', '--conversation', out.conversation_id,
       ...(model && model !== 'inherit' ? ['--model', model] : []), '--mode', 'plan', '--output-format', 'json',
       '--json-schema', path.join(SKILL_DIR, 'references', 'verdict.schema.json'), '--print-timeout', `${fixS}s`], {
       cwd, encoding: 'utf8', maxBuffer: 1 << 28, timeout: (fixS + 30) * 1000, windowsHide: true, env: { ...process.env, ASSUMPTION_JUDGE_CHILD: '1' },
@@ -680,7 +706,7 @@ function runClaudeJudge({ packet, model, cwd, web = true, maxTurns = 25, timeout
     '--json-schema', schema,
   ];
   const started = Date.now();
-  const run = spawnSync(claudeBin(), args, {
+  const run = runCli(claudeBin(), args, {
     cwd, input: packet, encoding: 'utf8', maxBuffer: 1 << 28, timeout: timeoutS * 1000, windowsHide: true,
     env: { ...process.env, ASSUMPTION_JUDGE_CHILD: '1' },
   });

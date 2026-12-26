@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  DEFAULTS, MODELS, SKILL_DIR, VERSION, agyBin, agyTurns, appendLog, codexBin, codexTurns, buildPacket, claudeBin, clip, cursorBin, cursorTurns, earlierText, ensureStateDir, findAgyTranscript, findTranscript,
+  DEFAULTS, MODELS, SKILL_DIR, VERSION, agyBin, agyTurns, appendLog, codexBin, codexTurns, buildPacket, claudeBin, cliVersion, clip, cursorBin, cursorTurns, earlierText, ensureStateDir, findAgyTranscript, findTranscript,
   gate, interruptMessage, isJudgeCommand, loadConfig, readJSON, readLog, readTranscript, runJudge, saveConfig,
   stateDir, traceText, turns, writeJSON,
 } from './lib.mjs';
@@ -75,7 +75,7 @@ function cliAvailable(runner) {
   const bin = binFor(runner);
   const viaShell = runner === 'cursor' && process.platform === 'win32' && !/[\\/]/.test(bin); // "agent" is a .cmd shim on Windows
   const r = viaShell ? spawnSync(`${bin} --version`, { encoding: 'utf8', timeout: 20000, windowsHide: true, shell: true })
-    : spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 20000, windowsHide: true });
+    : cliVersion(bin);
   if (/not recognized|command not found/i.test(`${r.stdout}${r.stderr}`)) return null;
   return r.error || r.status !== 0 ? null : String(r.stdout || r.stderr || '').trim().split('\n')[0];
 }

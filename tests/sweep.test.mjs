@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { VERSION, loadConfig } from '../scripts/lib.mjs';
+import { VERSION, loadConfig, resolveCli } from '../scripts/lib.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AJ = path.join(ROOT, 'scripts', 'aj.mjs');
@@ -15,14 +15,12 @@ const aj = (cwd, args, env = {}) => spawnSync(process.execPath, [AJ, ...args], {
   cwd, encoding: 'utf8', env: { ...process.env, CLAUDECODE: '', ...env },
 });
 
-/** A stand-in judge CLI: a node script that prints whatever `body` returns. POSIX only (needs a shebang). */
+/** A stand-in judge CLI: a node script. Its path goes in ASSUMPTION_JUDGE_<APP>, so it runs on Windows too. */
 export function fakeBin(dir, name, body) {
-  const f = path.join(dir, name);
-  fs.writeFileSync(f, `#!${process.execPath}\n${body}\n`);
-  fs.chmodSync(f, 0o755);
+  const f = path.join(dir, `${name}.cjs`);
+  fs.writeFileSync(f, `${body}\n`);
   return f;
 }
-const posix = process.platform !== 'win32';
 const PASS_VERDICT = { claims: [], checked: 0, verdict: 'PASS', summary: 'nothing to check' };
 
 test('VERSION matches SKILL.md and plugin.json', () => {
@@ -30,6 +28,24 @@ test('VERSION matches SKILL.md and plugin.json', () => {
   const plugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version;
   assert.equal(VERSION, skill);
   assert.equal(VERSION, plugin);
+});
+
+test('Windows: an npm-installed CLI is a .cmd shim, and gets started through what it points to', { skip: process.platform !== 'win32' }, () => {
+  const dir = tmp();
+  const shim = (name, target) => {
+    fs.mkdirSync(path.dirname(path.join(dir, target)), { recursive: true });
+    fs.writeFileSync(path.join(dir, target), 'console.log("codex-cli 1.0.0")');
+    fs.writeFileSync(path.join(dir, `${name}.cmd`), `@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n)\r\n"%_prog%"  "%dp0%\\${target.replaceAll('/', '\\')}" %*\r\n`);
+    return path.join(dir, target);
+  };
+  const js = shim('codex', 'node_modules/@openai/codex/bin/codex.js'), exe = shim('claude', 'node_modules/@anthropic-ai/claude-code/bin/claude.exe');
+  assert.deepEqual(resolveCli('codex', [dir]), [process.execPath, [js]]);
+  assert.deepEqual(resolveCli(path.join(dir, 'codex.cmd')), [process.execPath, [js]]);
+  assert.deepEqual(resolveCli('claude', [dir]), [exe, []]);
+  assert.deepEqual(resolveCli('nope', [dir]), ['nope', []]);
+  const [file, pre] = resolveCli('codex', [dir]);
+  assert.match(spawnSync(file, [...pre, '--version'], { encoding: 'utf8' }).stdout, /codex-cli/);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('set takes on/off for every yes/no key, not only web', () => {
@@ -58,7 +74,7 @@ test('a bad number never reaches the config (NaN would be saved as null and stop
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('check validates the model against the runner it will use, not the saved one', { skip: !posix }, () => {
+test('check validates the model against the runner it will use, not the saved one', () => {
   const dir = tmp();
   const agy = fakeBin(dir, 'agy', `process.stdout.write(JSON.stringify({ status: 'SUCCESS', structured_output: ${JSON.stringify(PASS_VERDICT)} }));`);
   fs.writeFileSync(path.join(dir, 'r.txt'), 'The server listens on port 9090.');
@@ -191,7 +207,7 @@ const withEnv = (vars, fn) => {
   try { return fn(); } finally { for (const [k, v] of Object.entries(old)) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
 };
 
-test('agy tool denial: retry, then claude fallback, and ms counts all of it', { skip: !posix }, () => {
+test('agy tool denial: retry, then claude fallback, and ms counts all of it', () => {
   const dir = tmp();
   const count = path.join(dir, 'count');
   const r = withEnv({ ASSUMPTION_JUDGE_AGY: deniedAgy(dir), ASSUMPTION_JUDGE_CLAUDE: passClaude(dir), AJ_TEST_COUNT: count, AJ_TEST_SLEEP_MS: '1000' },
@@ -202,7 +218,7 @@ test('agy tool denial: retry, then claude fallback, and ms counts all of it', { 
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('agy tool denial: no retry when the hook has no room left for one', { skip: !posix }, () => {
+test('agy tool denial: no retry when the hook has no room left for one', () => {
   const dir = tmp();
   const count = path.join(dir, 'count');
   const r = withEnv({ ASSUMPTION_JUDGE_AGY: deniedAgy(dir), ASSUMPTION_JUDGE_CLAUDE: passClaude(dir), AJ_TEST_COUNT: count, AJ_TEST_SLEEP_MS: '6000' },
@@ -228,7 +244,7 @@ process.stdout.write(JSON.stringify({ type: 'result', structured_output: ${JSON.
 }
 
 for (const [label, conf] of [['a soft note', 0.6], ['an interrupt', 0.95]]) {
-  test(`${label} from a late verdict is not pinned on the newer prompt`, { skip: !posix }, async () => {
+  test(`${label} from a late verdict is not pinned on the newer prompt`, async () => {
     const dir = tmp();
     const { saveConfig, sessionFile, writeJSON, readJSON } = await import('../scripts/lib.mjs');
     saveConfig(dir, { enabled: true });
@@ -279,7 +295,7 @@ fs.writeFileSync(o, JSON.stringify(v));`;
   return fakeBin(dir, kind, body);
 }
 
-test('Codex hook: the judge sees PRIOR, and a URL-less web catch is repaired instead of lost', { skip: !posix }, async () => {
+test('Codex hook: the judge sees PRIOR, and a URL-less web catch is repaired instead of lost', async () => {
   const dir = tmp();
   const { saveConfig } = await import('../scripts/lib.mjs');
   saveConfig(dir, { enabled: true, platform: 'codex', runner: 'codex', model: 'inherit' });
@@ -308,7 +324,7 @@ test('Codex hook: the judge sees PRIOR, and a URL-less web catch is repaired ins
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('Cursor hook: the judge sees PRIOR from the Cursor transcript', { skip: !posix }, async () => {
+test('Cursor hook: the judge sees PRIOR from the Cursor transcript', async () => {
   const dir = tmp();
   const { saveConfig } = await import('../scripts/lib.mjs');
   saveConfig(dir, { enabled: true, platform: 'cursor', runner: 'claude' });
@@ -351,7 +367,7 @@ test('withoutRaised drops only findings already raised, and recomputes the decis
 });
 
 for (const repeat of [false, true]) {
-  test(`Claude Code: the correction that quotes the raised claim ${repeat ? 'is raised again with repeat_findings on' : 'is not raised again'}`, { skip: !posix }, async () => {
+  test(`Claude Code: the correction that quotes the raised claim ${repeat ? 'is raised again with repeat_findings on' : 'is not raised again'}`, async () => {
     const dir = tmp();
     const { saveConfig, sessionFile, writeJSON, readJSON, readLog } = await import('../scripts/lib.mjs');
     saveConfig(dir, { enabled: true, repeat_findings: repeat });
@@ -371,7 +387,7 @@ for (const repeat of [false, true]) {
   });
 }
 
-test('a new user message starts with nothing raised', { skip: !posix }, async () => {
+test('a new user message starts with nothing raised', async () => {
   const dir = tmp();
   const { saveConfig, sessionFile, writeJSON, readJSON } = await import('../scripts/lib.mjs');
   saveConfig(dir, { enabled: true });
