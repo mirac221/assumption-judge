@@ -5,9 +5,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, mergeRepair, repairTimeout,
-  priorTraceText, readJSON, readStdin, readTranscript, repairPacket, reviewedReply, runJudge, sessionFile, softNoteMessage,
-  softNotes, traceText, turns, urlRepairCandidates, writeJSON,
+  appendLog, clip, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, loadConfig, priorTraceText, raisedKeys, readJSON, readStdin, readTranscript, reviewedReply, sessionFile, softNoteMessage, softNotes, turns, verdictRecord, writeJSON,
 } from './lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -25,7 +23,7 @@ export async function main(mode, projArg) {
 
   if (mode === 'prompt') {
     const prompt = String(input.prompt ?? '');
-    const { soft_notes: notes, ...rest } = st;
+    const { soft_notes: notes, raised: _raised, ...rest } = st;
     writeJSON(sf, {
       ...rest,
       prompt,
@@ -64,49 +62,37 @@ export async function main(mode, projArg) {
   if (reply.length < cfg.min_reply_chars) return appendLog(proj, { ...base, decision: 'SKIPPED', why: 'short reply' });
   const runner = cfg.platform === 'claude-code' ? cfg.runner : 'claude';
 
-  const packet = buildPacket({
-    prompt, reply, trace: traceText(turn.steps), cwd: proj, web: cfg.web,
+  const { g, error, meta } = judgeReply({
+    cfg, runner, model, cwd: proj, prompt, reply, steps: turn.steps, raised: st.raised,
     earlier: earlierText(all, cfg.context_turns), prior: priorTraceText(all, cfg.prior_turns),
   });
-  const res = runJudge({ runner, packet, model, cwd: proj, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
-  const meta = { ms: res.ms, cost_usd: res.cost_usd, turns: res.turns, model };
 
-  if (!res.ok) {
-    appendLog(proj, { ...base, ...meta, decision: 'JUDGE_ERROR', error: res.error });
+  if (error) {
+    appendLog(proj, { ...base, ...meta, decision: 'JUDGE_ERROR', error });
     const cur = readJSON(sf, {});
     if (!cur.error_reported) {
       writeJSON(sf, { ...cur, error_reported: true });
-      process.stderr.write(`[assumption-judge] The judge could not run, so your last reply was NOT checked: ${clip(res.error, 400)}\nTell the user once, briefly. Later failures this session are only logged in .assumption-judge/log.jsonl.\n`);
+      process.stderr.write(`[assumption-judge] The judge could not run, so your last reply was NOT checked: ${clip(error, 400)}\nTell the user once, briefly. Later failures this session are only logged in .assumption-judge/log.jsonl.\n`);
       process.exitCode = 2;
     }
     return;
   }
 
-  let g = gate(res.verdict, { reply, prompt, cwd: proj });
-
-  // A real web catch dropped only because the judge forgot the URL gets one focused follow-up run.
-  const repairS = repairTimeout(res.ms || 0, cfg.timeout_s);
-  const candidates = cfg.url_repair && cfg.web && repairS ? urlRepairCandidates(g) : [];
-  if (candidates.length) {
-    const rep = runJudge({ runner, packet: repairPacket({ candidates, reply, prompt, web: cfg.web }), model, cwd: proj, web: cfg.web, maxTurns: Math.min(cfg.max_turns, 15), timeoutS: repairS });
-    meta.repair = { tried: candidates.length, ok: rep.ok, ms: rep.ms, cost_usd: rep.cost_usd, error: rep.ok ? undefined : clip(rep.error, 200) };
-    if (rep.ok) {
-      const before = g.counted.length;
-      g = mergeRepair(g, gate(rep.verdict, { reply, prompt, cwd: proj }));
-      meta.repair.recovered = g.counted.length - before;
-    }
-  }
-
   const notes = cfg.soft_notes ? softNotes(g, cfg.soft_min_confidence) : [];
-  appendLog(proj, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, soft_notes: notes.length || undefined, reply: clip(reply, 2000) });
-  // Notes always describe the newest judged reply: an interrupted reply's notes must not outlive its correction.
-  const { soft_notes: _old, ...stNow } = readJSON(sf, {});
-  writeJSON(sf, g.decision !== 'HALLUCINATION' && notes.length ? { ...stNow, soft_notes: notes } : stNow);
+  // The judge runs in the background for minutes: the user may have sent a new message meanwhile. Then this
+  // verdict is about the reply before last, and the state file already belongs to the newer prompt.
+  const stNow = readJSON(sf, {});
+  const movedOn = stNow.prompt_at !== st.prompt_at;
+  appendLog(proj, { ...base, ...meta, ...verdictRecord(g), soft_notes: notes.length || undefined, moved_on: movedOn || undefined, reply: clip(reply, 2000) });
+  if (!movedOn) {
+    // Notes always describe the newest judged reply: an interrupted reply's notes must not outlive its correction.
+    const { soft_notes: _old, ...rest } = stNow;
+    const keepNotes = g.decision !== 'HALLUCINATION' && notes.length;
+    writeJSON(sf, { ...rest, ...(keepNotes ? { soft_notes: notes } : {}), ...(g.decision === 'HALLUCINATION' ? { interrupts: (rest.interrupts || 0) + 1, raised: raisedKeys(g, rest.raised) } : {}) });
+  }
   if (g.decision !== 'HALLUCINATION') return;
-
-  const cur = readJSON(sf, {});
-  writeJSON(sf, { ...cur, interrupts: (cur.interrupts || 0) + 1 });
-  process.stderr.write(interruptMessage(g, model));
+  // A newer prompt keeps its own interrupt cap; the catch is still raised, marked as being about an older reply.
+  process.stderr.write(interruptMessage(g, model, { older: movedOn }));
   process.exitCode = 2;
 }
 

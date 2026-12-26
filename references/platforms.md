@@ -19,7 +19,7 @@ Read your own app's section. Skip the other apps.
 | Claude Cowork | Live via the plugin's hooks (untested), otherwise check mode with a subagent | Ask in chat | Subagent |
 | claude.ai chat, ChatGPT Chat / Work | **Relay**, or check mode with a fresh subagent where the app has one (ChatGPT Work) | Only where a subagent's model can be chosen | A fresh chat or subagent |
 
-**For every platform: the judge sees one turn, plus the user's earlier words.** It gets the current user message, the reply and this turn's tool trace, and the user's last 3 messages before this one (`aj.mjs set context-turns N`, 0 turns it off). So if you told the agent "use port 7000 from now on" two messages ago, a reply that relies on 7000 passes, even though the config still says 9090. A reply claiming the *config* says 7000 still gets flagged. The assistant's own earlier answers are shown, marked as not evidence.
+**For every platform: the judge sees one turn, plus the user's earlier words.** It gets the current user message, the reply and this turn's tool trace, and the user's last 3 messages before this one (`aj.mjs set context-turns N`, 0 turns it off). In live mode it also gets a short digest of the tool calls from the 2 turns before (`aj.mjs set prior-turns N`), so "the test I ran earlier passed" can be checked. So if you told the agent "use port 7000 from now on" two messages ago, a reply that relies on 7000 passes, even though the config still says 9090. A reply claiming the *config* says 7000 still gets flagged. The assistant's own earlier answers are shown, marked as not evidence.
 
 ## Running only on command
 

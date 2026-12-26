@@ -9,63 +9,33 @@
 //             HALLUCINATION verdict as a system message before the next model call, i.e. at the start
 //             of your next message.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  agyTurns, appendLog, earlierText, isManagementTurn, buildPacket, clip, gate, interruptMessage, isJudgeCommand, loadConfig, mergeRepair, repairTimeout,
-  priorTraceText, readJSON, readStdin, repairPacket, runJudge, sessionFile, stateDir, traceText, urlRepairCandidates, writeJSON,
+  agyTurns, appendLog, clip, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, priorTraceText, raisedKeys, readJSON, readStdin, sessionFile, stateDir, verdictRecord, workspaceScope, writeJSON,
 } from './lib.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const out = (obj) => process.stdout.write(JSON.stringify(obj ?? {}));
 
-/**
- * Where config and state live, and where the judge runs.
- * A workspace with its own .assumption-judge/config.json uses that. Otherwise the global scope
- * (~/.assumption-judge/) applies, and with no workspace the judge gets an empty private folder,
- * so it never sees (or lists) anything from your home directory.
- */
-export function resolveScope(input) {
-  const ws = (input.workspacePaths || []).find((p) => p && fs.existsSync(p)) || null;
-  const own = ws && fs.existsSync(path.join(stateDir(ws), 'config.json'));
-  const stateRoot = own ? ws : os.homedir();
-  let judgeCwd = ws;
-  if (!judgeCwd) {
-    judgeCwd = path.join(stateDir(os.homedir()), 'no-workspace');
-    fs.mkdirSync(judgeCwd, { recursive: true });
-  }
-  return { ws, stateRoot, judgeCwd, cfg: loadConfig(stateRoot) };
-}
+/** Where config and state live, and where the judge runs: see workspaceScope in lib.mjs. */
+export const resolveScope = (input) => workspaceScope(input.workspacePaths);
 
-function judgeTurn({ input, scope, prompt, answer, steps, earlier = '', prior = '' }) {
+function judgeTurn({ input, scope, prompt, answer, steps, earlier = '', prior = '', raised = [] }) {
   const { cfg, stateRoot, judgeCwd, ws } = scope;
   const model = cfg.model === 'inherit' ? (input.modelName || 'inherit') : cfg.model;
-  const packet = buildPacket({
-    prompt, reply: answer, trace: traceText(steps), cwd: judgeCwd, web: cfg.web, earlier, prior,
-  }) + (ws ? '' : '\n\nNo project folder is open in this chat: judge project claims from the TRACE only, and facts from the web.');
-  const res = runJudge({ runner: cfg.runner, packet, model, cwd: judgeCwd, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
+  const { g, error, meta } = judgeReply({
+    cfg, runner: cfg.runner, model, cwd: judgeCwd, prompt, reply: answer, steps, earlier, prior, raised,
+    note: ws ? '' : '\n\nNo project folder is open in this chat: judge project claims from the TRACE only, and facts from the web.',
+  });
   const base = { session: input.conversationId, platform: 'antigravity', mode: cfg.mode, workspace: ws ? 'yes' : 'none' };
-  const meta = { ms: res.ms, turns: res.turns, model, runner: cfg.runner, retried: res.retried || undefined };
-  if (!res.ok) {
-    appendLog(stateRoot, { ...base, ...meta, decision: 'JUDGE_ERROR', error: res.error });
-    return { error: res.error, model };
+  if (error) {
+    appendLog(stateRoot, { ...base, ...meta, decision: 'JUDGE_ERROR', error });
+    return { error, model };
   }
-  let g = gate(res.verdict, { reply: answer, prompt, cwd: judgeCwd });
-  const repairS = repairTimeout(res.ms || 0, cfg.timeout_s);
-  const candidates = cfg.url_repair && cfg.web && repairS ? urlRepairCandidates(g) : [];
-  if (candidates.length) {
-    const rep = runJudge({ runner: cfg.runner, packet: repairPacket({ candidates, reply: answer, prompt, web: cfg.web }), model, cwd: judgeCwd, web: cfg.web, maxTurns: Math.min(cfg.max_turns, 15), timeoutS: repairS });
-    meta.repair = { tried: candidates.length, ok: rep.ok, ms: rep.ms, error: rep.ok ? undefined : clip(rep.error, 200) };
-    if (rep.ok) {
-      const before = g.counted.length;
-      g = mergeRepair(g, gate(rep.verdict, { reply: answer, prompt, cwd: judgeCwd }));
-      meta.repair.recovered = g.counted.length - before;
-    }
-  }
-  appendLog(stateRoot, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(answer, 2000) });
+  appendLog(stateRoot, { ...base, ...meta, ...verdictRecord(g), reply: clip(answer, 2000) });
   return { g, model };
 }
 
@@ -86,7 +56,7 @@ async function onStop(input) {
   const sf = sessionFile(stateRoot, input.conversationId);
   const promptKey = crypto.createHash('sha1').update(prompt).digest('hex');
   let st = readJSON(sf, {});
-  if (st.prompt_key !== promptKey) st = { ...st, prompt_key: promptKey, interrupts: 0 };
+  if (st.prompt_key !== promptKey) st = { ...st, prompt_key: promptKey, interrupts: 0, raised: [] };
   writeJSON(sf, st);
 
   const base = { session: input.conversationId, platform: 'antigravity' };
@@ -99,13 +69,13 @@ async function onStop(input) {
   if (cfg.mode === 'deferred') {
     // Hand the turn to a detached worker and return immediately: no freeze.
     const job = path.join(stateDir(stateRoot), 'jobs', `${Date.now()}-${process.pid}.json`);
-    writeJSON(job, { input, prompt, answer, steps: turn.steps, earlier, prior, prompt_key: promptKey });
+    writeJSON(job, { input, prompt, answer, steps: turn.steps, earlier, prior, prompt_key: promptKey, raised: st.raised || [] });
     const child = spawn(process.execPath, [SELF, 'bg', job], { detached: true, stdio: 'ignore', windowsHide: true, env: process.env });
     child.unref();
     return out({});
   }
 
-  const { g, error, model } = judgeTurn({ input, scope, prompt, answer, steps: turn.steps, earlier, prior });
+  const { g, error, model } = judgeTurn({ input, scope, prompt, answer, steps: turn.steps, earlier, prior, raised: st.raised });
   if (error) {
     if (!st.error_reported) {
       writeJSON(sf, { ...st, error_reported: true });
@@ -114,7 +84,7 @@ async function onStop(input) {
     return out({});
   }
   if (g.decision !== 'HALLUCINATION') return out({});
-  writeJSON(sf, { ...st, interrupts: (st.interrupts || 0) + 1 });
+  writeJSON(sf, { ...st, interrupts: (st.interrupts || 0) + 1, raised: raisedKeys(g, st.raised) });
   return out({ decision: 'continue', reason: interruptMessage(g, model) });
 }
 
@@ -124,7 +94,7 @@ async function onBackground(jobFile) {
   try { fs.rmSync(jobFile, { force: true }); } catch {}
   if (!job) return;
   const scope = resolveScope(job.input);
-  const { g, error, model } = judgeTurn({ input: job.input, scope, prompt: job.prompt, answer: job.answer, steps: job.steps, earlier: job.earlier || '', prior: job.prior || '' });
+  const { g, error, model } = judgeTurn({ input: job.input, scope, prompt: job.prompt, answer: job.answer, steps: job.steps, earlier: job.earlier || '', prior: job.prior || '', raised: job.raised });
   const sf = sessionFile(scope.stateRoot, job.input.conversationId);
   const st = readJSON(sf, {});
   if (error) {
@@ -132,7 +102,9 @@ async function onBackground(jobFile) {
     return;
   }
   if (g.decision !== 'HALLUCINATION') return;
-  writeJSON(sf, { ...st, interrupts: (st.interrupts || 0) + 1, pending: { kind: 'hallucination', text: interruptMessage(g, model), at: new Date().toISOString() } });
+  // Only remember the finding if the state still belongs to the judged message.
+  const same = st.prompt_key === job.prompt_key;
+  writeJSON(sf, { ...st, interrupts: (st.interrupts || 0) + 1, ...(same ? { raised: raisedKeys(g, st.raised) } : {}), pending: { kind: 'hallucination', text: interruptMessage(g, model), at: new Date().toISOString() } });
 }
 
 // Deferred mode: before the model runs, hand over any verdict that arrived since the last reply.

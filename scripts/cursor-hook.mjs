@@ -7,41 +7,18 @@
 //                                            message, so the agent corrects itself before you act on it.
 // Built from Cursor's hooks docs (cursor.com/docs/hooks); input fields used: prompt, text, status,
 // loop_count, conversation_id, generation_id, model, workspace_roots, transcript_path.
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  appendLog, buildPacket, clip, cursorTurns, earlierText, gate, interruptMessage, isJudgeCommand, isManagementTurn,
-  loadConfig, readJSON, readStdin, runJudge, sessionFile, stateDir, traceText, writeJSON,
+  appendLog, clip, cursorTurns, earlierText, interruptMessage, isJudgeCommand, isManagementTurn, judgeReply, priorTraceText, raisedKeys, readJSON, readStdin, sessionFile, verdictRecord, workspaceScope, writeJSON,
 } from './lib.mjs';
 
 const MARK = '[assumption-judge]';
 const out = (obj) => process.stdout.write(JSON.stringify(obj ?? {}));
 
-// Cursor may hand Windows roots over as "/c:/Users/..." URIs; turn them into real paths.
-const fixRoot = (p) => {
-  let s = String(p || '');
-  if (s.startsWith('file://')) { try { s = new URL(s).pathname; } catch {} }
-  s = decodeURIComponent(s);
-  if (/^\/[a-zA-Z]:[\\/]/.test(s)) s = s.slice(1);
-  return s;
-};
-
 /** Same scope rules as Antigravity: a workspace with its own config wins, otherwise ~/.assumption-judge/. */
-function resolveScope(input) {
-  const roots = [...(input.workspace_roots || []), process.env.CURSOR_PROJECT_DIR].map(fixRoot).filter(Boolean);
-  const ws = roots.find((p) => fs.existsSync(p)) || null;
-  const own = ws && fs.existsSync(path.join(stateDir(ws), 'config.json'));
-  const stateRoot = own ? ws : os.homedir();
-  let judgeCwd = ws;
-  if (!judgeCwd) {
-    judgeCwd = path.join(stateDir(os.homedir()), 'no-workspace');
-    fs.mkdirSync(judgeCwd, { recursive: true });
-  }
-  return { ws, stateRoot, judgeCwd, cfg: loadConfig(stateRoot) };
-}
+const resolveScope = (input) => workspaceScope([...(input.workspace_roots || []), process.env.CURSOR_PROJECT_DIR]);
 
 // A workspace that has its own entry wins; the global hook stands down so nothing runs twice.
 function workspaceHasOwnHook(ws) {
@@ -66,7 +43,7 @@ export async function main(mode = 'stop', scopeArg) {
     // Our own follow-up message comes back as a prompt. It isn't the user's words, and it keeps the interrupt count.
     if (!prompt.trimStart().startsWith(MARK)) {
       const history = [...(st.history || []), ...(st.prompt ? [{ prompt: st.prompt, reply: st.reply || '' }] : [])].slice(-6);
-      writeJSON(sf, { ...st, history, prompt, reply: '', prompt_at: new Date().toISOString(), interrupts: 0, skip_turn: isJudgeCommand(prompt) });
+      writeJSON(sf, { ...st, history, prompt, reply: '', prompt_at: new Date().toISOString(), interrupts: 0, raised: [], skip_turn: isJudgeCommand(prompt) });
     }
     return out({ continue: true });
   }
@@ -98,25 +75,26 @@ export async function main(mode = 'stop', scopeArg) {
   // Earlier context: from the transcript when Cursor writes one, otherwise from what the hooks recorded.
   const earlier = all.length > 1 ? earlierText(all, cfg.context_turns) : earlierText([...(st.history || []), { prompt }], cfg.context_turns);
   const model = cfg.model === 'inherit' ? (input.model || 'inherit') : cfg.model;
-  const packet = buildPacket({ prompt, reply, trace: traceText(turn.steps), cwd: scope.judgeCwd, web: cfg.web, earlier })
-    + (scope.ws ? '' : '\n\nNo project folder is open: judge project claims from the TRACE only, and facts from the web.')
-    + (turn.steps.length ? '' : '\n\nNote: Cursor gave no tool trace for this turn, so a missing CALL is NOT evidence that the assistant did not do something. Judge claimed actions by checking the project files instead, or mark them unverifiable.');
-  const res = runJudge({ runner: cfg.runner, packet, model, cwd: scope.judgeCwd, web: cfg.web, maxTurns: cfg.max_turns, timeoutS: cfg.timeout_s });
-  const meta = { ms: res.ms, cost_usd: res.cost_usd, turns: res.turns, model, runner: cfg.runner, key: crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 8) };
+  const { g, error, meta } = judgeReply({
+    cfg, runner: cfg.runner, model, cwd: scope.judgeCwd, prompt, reply, steps: turn.steps, earlier, raised: st.raised,
+    prior: priorTraceText(all, cfg.prior_turns), // empty when Cursor wrote no transcript
+    note: (scope.ws ? '' : '\n\nNo project folder is open: judge project claims from the TRACE only, and facts from the web.')
+      + (turn.steps.length ? '' : '\n\nNote: Cursor gave no tool trace for this turn, so a missing CALL is NOT evidence that the assistant did not do something. Judge claimed actions by checking the project files instead, or mark them unverifiable.'),
+  });
+  meta.key = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 8);
 
-  if (!res.ok) {
-    appendLog(stateRoot, { ...base, ...meta, decision: 'JUDGE_ERROR', error: res.error });
+  if (error) {
+    appendLog(stateRoot, { ...base, ...meta, decision: 'JUDGE_ERROR', error });
     if (!st.error_reported) {
       writeJSON(sf, { ...st, error_reported: true, interrupts: (st.interrupts || 0) + 1 });
-      return out({ followup_message: `${MARK} The judge could not run, so your last reply was NOT checked: ${clip(res.error, 400)}\nTell the user once, briefly, then stop.` });
+      return out({ followup_message: `${MARK} The judge could not run, so your last reply was NOT checked: ${clip(error, 400)}\nTell the user once, briefly, then stop.` });
     }
     return out({});
   }
 
-  const g = gate(res.verdict, { reply, prompt, cwd: scope.judgeCwd });
-  appendLog(stateRoot, { ...base, ...meta, decision: g.decision, judge_said: g.judge_said, checked: g.checked, summary: g.summary, counted: g.counted, dropped: g.dropped, ledger: g.ledger, reply: clip(reply, 2000) });
+  appendLog(stateRoot, { ...base, ...meta, ...verdictRecord(g), reply: clip(reply, 2000) });
   if (g.decision !== 'HALLUCINATION') return out({});
-  writeJSON(sf, { ...readJSON(sf, {}), interrupts: (st.interrupts || 0) + 1 });
+  writeJSON(sf, { ...readJSON(sf, {}), interrupts: (st.interrupts || 0) + 1, raised: raisedKeys(g, st.raised) });
   return out({ followup_message: interruptMessage(g, model) });
 }
 

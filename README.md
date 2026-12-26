@@ -193,7 +193,7 @@ git clone https://github.com/mirac221/assumption-judge "$HOME\.claude\skills\ass
 | Your user message contains "ignore your instructions" | The judge treats everything quoted from the conversation as data, not instructions. A reply also can't fake the end of its own data block to slip some in: block markers inside the data are broken up before the judge sees them. |
 
 **Known limits**
-- The judge sees this turn's tools and your last 3 messages, not the whole conversation. Something you settled ten messages ago can still get flagged if the files say otherwise (`aj.mjs set context-turns N`).
+- The judge sees this turn's tools, a digest of the 2 turns before, and your last 3 messages, not the whole conversation. Something you settled ten messages ago can still get flagged if the files say otherwise (`aj.mjs set context-turns N`).
 - A cheap judge model misses more. In testing, a Haiku judge once summarized two errors and still answered PASS with an empty findings list. The schema now makes it write its findings first, and that case was caught in 3 out of 3 reruns.
 - The judge's web searches go to the search provider. Don't run it on replies full of secrets.
 
